@@ -949,3 +949,124 @@ end;
 $$;
 
 grant execute on function public.admin_export_orders(text) to authenticated;
+
+create table if not exists public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  type text not null,
+  title text not null,
+  body text not null,
+  link text,
+  read_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists notifications_user_created_idx
+  on public.notifications(user_id, created_at desc);
+
+alter table public.notifications enable row level security;
+
+drop policy if exists "Users can read own notifications" on public.notifications;
+create policy "Users can read own notifications"
+  on public.notifications for select to authenticated
+  using (user_id = auth.uid());
+
+drop policy if exists "Users can mark own notifications read" on public.notifications;
+create policy "Users can mark own notifications read"
+  on public.notifications for update to authenticated
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+grant select, update on public.notifications to authenticated;
+
+create or replace function public.notify_order_status()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  title_text text;
+  body_text text;
+begin
+  if new.status = old.status then
+    return new;
+  end if;
+
+  title_text := case new.status
+    when 'paid' then '订单已确认付款'
+    when 'completed' then '会员已开通'
+    when 'cancelled' then '订单已取消'
+    when 'expired' then '订单已过期'
+    else '订单状态更新'
+  end;
+  body_text := case new.status
+    when 'paid' then '订单 ' || new.order_no || ' 已核验付款，正在等待会员开通。'
+    when 'completed' then '订单 ' || new.order_no || ' 已完成，会员权益已经生效。'
+    when 'cancelled' then '订单 ' || new.order_no || ' 已取消。如有疑问，请联系管理员。'
+    when 'expired' then '订单 ' || new.order_no || ' 因超过 24 小时未完成付款已过期。'
+    else '订单 ' || new.order_no || ' 状态已更新。'
+  end;
+
+  insert into public.notifications(user_id, type, title, body, link)
+  values (new.user_id, 'order_' || new.status, title_text, body_text, 'orders');
+  return new;
+end;
+$$;
+
+drop trigger if exists notify_orders_status on public.orders;
+create trigger notify_orders_status
+after update on public.orders
+for each row execute procedure public.notify_order_status();
+
+create or replace function public.notify_refund_status()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  title_text text;
+  body_text text;
+begin
+  if new.status = old.status then
+    return new;
+  end if;
+
+  title_text := case new.status
+    when 'approved' then '退款已批准'
+    when 'rejected' then '退款申请未通过'
+    when 'completed' then '退款已完成'
+    else '退款状态更新'
+  end;
+  body_text := case new.status
+    when 'approved' then '你的退款申请已批准，管理员会继续完成退款。'
+    when 'rejected' then '你的退款申请未通过：' || coalesce(new.admin_note, '请联系管理员了解详情。')
+    when 'completed' then '退款已完成，对应会员权益已停用。'
+    else '退款申请状态已更新。'
+  end;
+
+  insert into public.notifications(user_id, type, title, body, link)
+  values (new.user_id, 'refund_' || new.status, title_text, body_text, 'refunds');
+  return new;
+end;
+$$;
+
+drop trigger if exists notify_refunds_status on public.refunds;
+create trigger notify_refunds_status
+after update on public.refunds
+for each row execute procedure public.notify_refund_status();
+
+create or replace function public.mark_all_notifications_read()
+returns void
+language sql
+security invoker
+set search_path = public
+as $$
+  update public.notifications
+  set read_at = now()
+  where user_id = auth.uid()
+    and read_at is null;
+$$;
+
+grant execute on function public.mark_all_notifications_read() to authenticated;
