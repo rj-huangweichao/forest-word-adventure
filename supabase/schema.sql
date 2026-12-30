@@ -1070,3 +1070,184 @@ as $$
 $$;
 
 grant execute on function public.mark_all_notifications_read() to authenticated;
+
+create table if not exists public.parent_link_codes (
+  id uuid primary key default gen_random_uuid(),
+  parent_id uuid not null references auth.users(id) on delete cascade,
+  code text not null unique,
+  expires_at timestamptz not null,
+  used_at timestamptz,
+  used_by uuid references auth.users(id),
+  created_at timestamptz not null default now()
+);
+
+alter table public.parent_link_codes enable row level security;
+
+create table if not exists public.parent_link_audit (
+  id bigint generated always as identity primary key,
+  parent_id uuid not null references auth.users(id),
+  child_id uuid not null references auth.users(id),
+  action text not null check (action in ('linked', 'unlinked')),
+  created_at timestamptz not null default now()
+);
+
+alter table public.parent_link_audit enable row level security;
+
+create or replace function public.create_parent_link_code()
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  code_text text;
+begin
+  if not exists (
+    select 1 from public.profiles
+    where id = auth.uid() and role = 'parent'
+  ) then
+    raise exception 'parent account required';
+  end if;
+
+  code_text := upper(substr(encode(gen_random_bytes(4), 'hex'), 1, 8));
+  insert into public.parent_link_codes(parent_id, code, expires_at)
+  values (auth.uid(), code_text, now() + interval '15 minutes');
+  return code_text;
+end;
+$$;
+
+grant execute on function public.create_parent_link_code() to authenticated;
+
+create or replace function public.redeem_parent_link_code(code_text text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  target public.parent_link_codes%rowtype;
+begin
+  if not exists (
+    select 1 from public.profiles
+    where id = auth.uid() and role = 'child'
+  ) then
+    raise exception 'child account required';
+  end if;
+
+  select * into target
+  from public.parent_link_codes
+  where code = upper(trim(code_text))
+    and used_at is null
+    and expires_at > now()
+  for update;
+
+  if target.id is null then
+    raise exception 'invalid or expired code';
+  end if;
+  if target.parent_id = auth.uid() then
+    raise exception 'invalid account relationship';
+  end if;
+
+  update public.parent_link_codes
+  set used_at = now(), used_by = auth.uid()
+  where id = target.id;
+
+  update public.profiles
+  set parent_id = target.parent_id, updated_at = now()
+  where id = auth.uid() and role = 'child';
+
+  insert into public.parent_link_audit(parent_id, child_id, action)
+  values (target.parent_id, auth.uid(), 'linked');
+end;
+$$;
+
+grant execute on function public.redeem_parent_link_code(text) to authenticated;
+
+create or replace function public.unlink_child(child_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not exists (
+    select 1 from public.profiles
+    where id = child_user_id and role = 'child' and parent_id = auth.uid()
+  ) then
+    raise exception 'linked child not found';
+  end if;
+
+  update public.profiles
+  set parent_id = null, updated_at = now()
+  where id = child_user_id;
+
+  insert into public.parent_link_audit(parent_id, child_id, action)
+  values (auth.uid(), child_user_id, 'unlinked');
+end;
+$$;
+
+grant execute on function public.unlink_child(uuid) to authenticated;
+
+create or replace function public.list_linked_children()
+returns table (
+  id uuid,
+  display_name text,
+  email text,
+  completed_count integer,
+  wrong_count integer,
+  record_count integer,
+  updated_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not exists (
+    select 1 from public.profiles
+    where profiles.id = auth.uid() and profiles.role = 'parent'
+  ) then
+    raise exception 'parent account required';
+  end if;
+
+  return query
+  select
+    child.id,
+    coalesce(child.state ->> 'name', child.username),
+    child.username,
+    coalesce(jsonb_array_length(child.state -> 'completed'), 0),
+    coalesce(jsonb_array_length(child.state -> 'wrongWords'), 0),
+    coalesce(jsonb_array_length(child.state -> 'records'), 0),
+    child.updated_at
+  from public.profiles child
+  where child.parent_id = auth.uid() and child.role = 'child'
+  order by child.updated_at desc;
+end;
+$$;
+
+grant execute on function public.list_linked_children() to authenticated;
+
+create or replace function public.get_child_parent()
+returns table (
+  parent_id uuid,
+  display_name text,
+  email text
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  return query
+  select parent.id,
+         coalesce(parent.state ->> 'name', parent.username),
+         parent.username
+  from public.profiles child
+  join public.profiles parent on parent.id = child.parent_id
+  where child.id = auth.uid() and child.role = 'child';
+end;
+$$;
+
+grant execute on function public.get_child_parent() to authenticated;

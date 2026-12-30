@@ -674,7 +674,9 @@
     .profile-row strong { display: block; }
     .profile-row small { color: var(--muted); }
     .parent-only { display: none; }
+    .child-only { display: none; }
     body.guest-mode .parent-only, body.parent-mode .parent-only { display: initial; }
+    body.child-mode .child-only { display: initial; }
     body.child-mode #importButton, body.child-mode #selectThemeButton, body.child-mode #restoreButton { display: none; }
     .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 18px 0; }
     .stat-card { padding: 15px 10px; text-align: center; background: #f4f8e9; border: 1px solid #cbd9ba; border-radius: 13px; }
@@ -720,6 +722,12 @@
     .legal-copy h3 { margin: 18px 0 6px; color: var(--ink); font-size: 15px; }
     .legal-copy p { margin: 6px 0; }
     .danger-button { color: #a34032 !important; background: #fff0eb !important; border-color: #eab7aa !important; }
+    .link-code { display: block; margin: 14px 0; padding: 15px; color: var(--forest-dark); text-align: center; font-size: 30px; font-weight: 900; letter-spacing: .18em; background: #eef6e4; border: 2px dashed #91b574; border-radius: 14px; }
+    .child-link-list { display: grid; gap: 9px; margin-top: 13px; }
+    .child-link-row { display: grid; grid-template-columns: 1fr auto; gap: 5px 12px; padding: 12px; background: #f8faef; border: 1px solid #dbe3d1; border-radius: 12px; }
+    .child-link-row strong { font-size: 13px; }
+    .child-link-row small { color: var(--muted); font-size: 11px; }
+    .child-link-row button { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
     .checkout-note { padding: 12px 14px; color: #65531f; font-size: 12px; line-height: 1.6; background: #fff5cf; border-radius: 12px; }
     .purchase-action { width: 100%; margin-top: 13px; }
     .admin-only { display: none; }
@@ -1049,6 +1057,8 @@
         <button class="learning-tool" id="recordsButton" type="button">学习记录<small>查看每次作答结果、时间和当前进度。</small></button>
         <button class="learning-tool parent-only" id="parentButton" type="button">家长管理<small>查看完成情况、正确率与休息设置。</small></button>
         <button class="learning-tool admin-only" id="adminButton" type="button">订单管理<small>核验付款、开通会员和查看订单。</small></button>
+        <button class="learning-tool parent-only" id="linkParentButton" type="button">儿童账号关联<small>生成绑定码，管理和解绑儿童账号。</small></button>
+        <button class="learning-tool child-only" id="linkChildButton" type="button">关联家长<small>输入家长提供的 15 分钟绑定码。</small></button>
         <button class="learning-tool" id="restButton" type="button">休息提醒<small>设置连续学习时长，到点友好提醒。</small></button>
       </div>
       <p class="format-note">正式账号的进度、错题和学习记录会加密传输并同步到 Supabase 云端；游客账号的数据仅保存在当前浏览器。</p>
@@ -1155,6 +1165,26 @@
       <h2 id="legalTitle"></h2>
       <div class="legal-copy" id="legalContent"></div>
       <div class="modal-actions"><button class="primary" id="closeLegalButton" type="button">我已了解</button></div>
+    </div>
+
+    <div class="modal" id="linkModal" role="dialog" aria-modal="true" aria-labelledby="linkTitle">
+      <div class="modal-card">
+        <h2 id="linkTitle">家长与儿童账号关联</h2>
+        <div id="parentLinkPanel" hidden>
+          <p class="import-intro">生成 15 分钟有效绑定码，将给儿童账号输入。儿童关联成功后，家长可查看其学习记录。</p>
+          <button class="primary" id="createLinkCodeButton" type="button">生成绑定码</button>
+          <span class="link-code" id="linkCode" hidden></span>
+          <div class="child-link-list" id="linkedChildrenList"></div>
+        </div>
+        <div id="childLinkPanel" hidden>
+          <p class="import-intro">输入家长提供的绑定码，确认后将替换当前家长关联。</p>
+          <label class="field">家长绑定码<input id="linkCodeInput" maxlength="8" autocomplete="off" placeholder="8 位绑定码"></label>
+          <div class="auth-note" id="linkStatus"></div>
+          <button class="primary purchase-action" id="redeemLinkCodeButton" type="button">关联家长账号</button>
+          <div class="auth-note" id="currentParentInfo"></div>
+        </div>
+        <div class="modal-actions"><button class="secondary" id="closeLinkButton" type="button">关闭</button></div>
+      </div>
     </div>
 
     <div class="modal" id="notificationModal" role="dialog" aria-modal="true" aria-labelledby="notificationTitle">
@@ -2397,6 +2427,82 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       $("legalModal").classList.add("show");
     }
 
+    async function openParentLink() {
+      closeHelp();
+      $("linkTitle").textContent = learningProfile.role === "parent" ? "管理儿童账号关联" : "关联家长账号";
+      $("parentLinkPanel").hidden = learningProfile.role !== "parent";
+      $("childLinkPanel").hidden = learningProfile.role !== "child";
+      $("linkModal").classList.add("show");
+      if (learningProfile.role === "parent") await loadLinkedChildren();
+      else await loadCurrentParent();
+    }
+
+    async function createLinkCode() {
+      const { data, error } = await cloud.rpc("create_parent_link_code");
+      if (error) {
+        window.alert(`生成失败：${error.message}`);
+        return;
+      }
+      $("linkCode").textContent = data;
+      $("linkCode").hidden = false;
+    }
+
+    async function loadLinkedChildren() {
+      $("linkedChildrenList").innerHTML = '<div class="empty-state">正在读取……</div>';
+      const { data, error } = await cloud.rpc("list_linked_children");
+      if (error) {
+        $("linkedChildrenList").innerHTML = `<div class="empty-state">读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      $("linkedChildrenList").innerHTML = data.length ? data.map((child) => `
+        <div class="child-link-row">
+          <strong>${escapeHtml(child.display_name)} · ${escapeHtml(child.email)}</strong>
+          <small>已完成 ${child.completed_count} · 待复习 ${child.wrong_count} · 记录 ${child.record_count}</small>
+          <button class="secondary" type="button" data-unlink-child="${child.id}">解绑</button>
+        </div>
+      `).join("") : '<div class="empty-state">还没有关联儿童账号。</div>';
+      document.querySelectorAll("[data-unlink-child]").forEach((button) =>
+        button.addEventListener("click", () => unlinkChild(button.dataset.unlinkChild))
+      );
+    }
+
+    async function unlinkChild(childId) {
+      if (!window.confirm("确认解除与该儿童账号的关联吗？")) return;
+      const { error } = await cloud.rpc("unlink_child", { child_user_id: childId });
+      if (error) {
+        window.alert(`解绑失败：${error.message}`);
+        return;
+      }
+      await loadLinkedChildren();
+    }
+
+    async function redeemLinkCode() {
+      const code = $("linkCodeInput").value.trim().toUpperCase();
+      if (code.length !== 8) {
+        $("linkStatus").className = "auth-note error";
+        $("linkStatus").textContent = "请输入 8 位绑定码。";
+        return;
+      }
+      const { error } = await cloud.rpc("redeem_parent_link_code", { code_text: code });
+      if (error) {
+        $("linkStatus").className = "auth-note error";
+        $("linkStatus").textContent = `关联失败：${error.message}`;
+        return;
+      }
+      $("linkStatus").className = "auth-note";
+      $("linkStatus").textContent = "关联成功，家长现在可以查看学习数据。";
+      await loadCurrentParent();
+    }
+
+    async function loadCurrentParent() {
+      const { data, error } = await cloud.rpc("get_child_parent");
+      if (error || !data?.length) {
+        $("currentParentInfo").textContent = "当前尚未关联家长。";
+        return;
+      }
+      $("currentParentInfo").textContent = `当前家长：${data[0].display_name}（${data[0].email}）`;
+    }
+
     function updateMembershipStatus() {
       if (currentMembership?.status === "active") {
         const end = currentMembership.expires_at
@@ -3035,6 +3141,11 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("accountButton").addEventListener("click", openAccount);
     $("buyButton").addEventListener("click", openPurchase);
     $("profileBuyButton").addEventListener("click", openPurchase);
+    $("linkParentButton").addEventListener("click", openParentLink);
+    $("linkChildButton").addEventListener("click", openParentLink);
+    $("createLinkCodeButton").addEventListener("click", createLinkCode);
+    $("redeemLinkCodeButton").addEventListener("click", redeemLinkCode);
+    $("closeLinkButton").addEventListener("click", () => $("linkModal").classList.remove("show"));
     $("changeNameButton").addEventListener("click", changeDisplayName);
     $("changePasswordButton").addEventListener("click", changePassword);
     $("exportDataButton").addEventListener("click", exportAccountData);
@@ -3075,6 +3186,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     });
     $("legalModal").addEventListener("click", (event) => {
       if (event.target === $("legalModal")) $("legalModal").classList.remove("show");
+    });
+    $("linkModal").addEventListener("click", (event) => {
+      if (event.target === $("linkModal")) $("linkModal").classList.remove("show");
     });
     $("notificationModal").addEventListener("click", (event) => {
       if (event.target === $("notificationModal")) $("notificationModal").classList.remove("show");
@@ -3133,6 +3247,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         closePurchase();
         closeAdminOrders();
         $("legalModal").classList.remove("show");
+        $("linkModal").classList.remove("show");
         $("notificationModal").classList.remove("show");
       }
       if ($("gameScreen").classList.contains("active") && !state.solved && ["1", "2", "3", "4"].includes(event.key)) {
