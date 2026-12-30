@@ -146,11 +146,15 @@ create table if not exists public.orders (
     check (status in ('pending', 'paid', 'completed', 'cancelled', 'expired')),
   payment_provider text not null default 'manual',
   provider_reference text,
+  receipt_path text,
   note text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   completed_at timestamptz
 );
+
+alter table public.orders
+  add column if not exists receipt_path text;
 
 create table if not exists public.memberships (
   id uuid primary key default gen_random_uuid(),
@@ -525,3 +529,101 @@ end;
 $$;
 
 grant execute on function public.current_membership(uuid) to authenticated;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'payment-receipts',
+  'payment-receipts',
+  false,
+  5242880,
+  array['image/jpeg', 'image/png', 'image/webp']
+)
+on conflict (id) do update
+set public = false,
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "Users can upload own payment receipts" on storage.objects;
+create policy "Users can upload own payment receipts"
+  on storage.objects for insert to authenticated
+  with check (
+    bucket_id = 'payment-receipts'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists "Users can read own payment receipts" on storage.objects;
+create policy "Users can read own payment receipts"
+  on storage.objects for select to authenticated
+  using (
+    bucket_id = 'payment-receipts'
+    and (
+      (storage.foldername(name))[1] = auth.uid()::text
+      or public.is_app_admin()
+    )
+  );
+
+drop policy if exists "Users can replace own payment receipts" on storage.objects;
+create policy "Users can replace own payment receipts"
+  on storage.objects for update to authenticated
+  using (
+    bucket_id = 'payment-receipts'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  )
+  with check (
+    bucket_id = 'payment-receipts'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+create or replace function public.attach_payment_receipt(target_order_id uuid, target_receipt_path text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  target public.orders%rowtype;
+begin
+  select * into target
+  from public.orders
+  where id = target_order_id
+    and user_id = auth.uid()
+  for update;
+
+  if target.id is null then
+    raise exception 'order not found';
+  end if;
+  if target.status <> 'pending' then
+    raise exception 'receipt can only be attached to pending orders';
+  end if;
+  if target_receipt_path not like auth.uid()::text || '/%' then
+    raise exception 'invalid receipt path';
+  end if;
+
+  update public.orders
+  set receipt_path = target_receipt_path,
+      updated_at = now()
+  where id = target.id;
+end;
+$$;
+
+grant execute on function public.attach_payment_receipt(uuid, text) to authenticated;
+
+create or replace function public.admin_get_order_receipt(target_order_id uuid)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  path text;
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+  select receipt_path into path from public.orders where id = target_order_id;
+  return path;
+end;
+$$;
+
+grant execute on function public.admin_get_order_receipt(uuid) to authenticated;

@@ -697,6 +697,8 @@
     .order-status { grid-row: 1 / span 2; grid-column: 2; align-self: center; padding: 5px 9px; font-size: 11px; font-weight: 900; background: #fff2c7; border-radius: 999px; }
     .order-status.active { color: #276542; background: #e5f5df; }
     .order-status.cancelled { color: #984c3d; background: #fdebe5; }
+    .receipt-action { grid-column: 1 / -1; justify-self: start; min-height: 34px; padding: 0 10px; color: var(--forest-dark); font-size: 11px; font-weight: 900; background: #edf5df; border: 1px solid #a9bc8f; border-radius: 9px; cursor: pointer; }
+    .receipt-preview { max-width: 100%; margin-top: 11px; border: 1px solid #dce3d3; border-radius: 12px; }
     .checkout-note { padding: 12px 14px; color: #65531f; font-size: 12px; line-height: 1.6; background: #fff5cf; border-radius: 12px; }
     .purchase-action { width: 100%; margin-top: 13px; }
     .admin-only { display: none; }
@@ -2278,7 +2280,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         return;
       }
       const { data, error } = await cloud.from("orders")
-        .select("order_no,status,amount_cents,currency,created_at,plans(name)")
+        .select("id,order_no,status,amount_cents,currency,created_at,receipt_path,plans(name)")
         .eq("user_id", activeUser.id)
         .order("created_at", { ascending: false })
         .limit(8);
@@ -2288,8 +2290,54 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           <strong>${escapeHtml(order.plans?.name || "会员套餐")} · ${escapeHtml(formatPrice(order.amount_cents, order.currency))}</strong>
           <small>订单 ${escapeHtml(order.order_no)} · ${new Date(order.created_at).toLocaleString("zh-CN")}</small>
           <span class="order-status ${order.status === "completed" ? "active" : order.status === "cancelled" ? "cancelled" : ""}">${orderStatusLabel(order.status)}</span>
+          ${order.status === "pending" ? `<button class="receipt-action" type="button" data-receipt-order="${order.id}">${order.receipt_path ? "重新上传付款凭证" : "上传付款凭证"}</button>` : ""}
         </div>
       `).join("") : '<div class="empty-state">还没有购买订单。</div>';
+      document.querySelectorAll("[data-receipt-order]").forEach((button) =>
+        button.addEventListener("click", () => chooseReceipt(button.dataset.receiptOrder))
+      );
+    }
+
+    function chooseReceipt(orderId) {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/jpeg,image/png,image/webp";
+      input.addEventListener("change", () => uploadReceipt(orderId, input.files[0]));
+      input.click();
+    }
+
+    async function uploadReceipt(orderId, file) {
+      if (!file || !activeUser) return;
+      const allowed = ["image/jpeg", "image/png", "image/webp"];
+      if (!allowed.includes(file.type) || file.size > 5 * 1024 * 1024) {
+        $("purchaseNote").className = "auth-note error";
+        $("purchaseNote").textContent = "付款凭证仅支持 JPG、PNG、WebP，且不能超过 5 MB。";
+        return;
+      }
+      const extension = file.name.split(".").pop().toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+      const path = `${activeUser.id}/${orderId}/${Date.now()}.${extension}`;
+      $("purchaseNote").className = "auth-note";
+      $("purchaseNote").textContent = "正在上传付款凭证……";
+      const { error: uploadError } = await cloud.storage.from("payment-receipts").upload(path, file, {
+        contentType: file.type,
+        upsert: false
+      });
+      if (uploadError) {
+        $("purchaseNote").className = "auth-note error";
+        $("purchaseNote").textContent = `上传失败：${uploadError.message}`;
+        return;
+      }
+      const { error: attachError } = await cloud.rpc("attach_payment_receipt", {
+        target_order_id: orderId,
+        target_receipt_path: path
+      });
+      if (attachError) {
+        $("purchaseNote").className = "auth-note error";
+        $("purchaseNote").textContent = `凭证关联失败：${attachError.message}`;
+        return;
+      }
+      $("purchaseNote").textContent = "付款凭证已上传，管理员核验后将开通会员。";
+      await loadMyOrders();
     }
 
     function orderStatusLabel(status) {
@@ -2394,6 +2442,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
             ${["pending", "paid"].includes(order.status) ? `<button class="primary" type="button" data-admin-action="activate" data-order-id="${order.id}">开通会员</button>` : ""}
             ${["pending", "paid"].includes(order.status) ? `<button class="secondary" type="button" data-admin-action="cancel" data-order-id="${order.id}">取消订单</button>` : ""}
             <button class="secondary" type="button" data-admin-action="audit" data-order-id="${order.id}">查看操作记录</button>
+            <button class="secondary" type="button" data-admin-action="receipt" data-order-id="${order.id}">查看付款凭证</button>
           </div>
           <div class="audit-list" id="audit-${order.id}" hidden></div>
         </article>
@@ -2406,6 +2455,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     async function changeAdminOrder(orderId, action) {
       if (action === "audit") {
         await loadOrderAudit(orderId);
+        return;
+      }
+      if (action === "receipt") {
+        await loadOrderReceipt(orderId);
         return;
       }
       const note = window.prompt(action === "activate" ? "开通备注（可选）" : "付款核验备注（可选）", "人工核验完成");
@@ -2439,6 +2492,22 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         container.dataset.loaded = "true";
       }
       container.hidden = false;
+    }
+
+    async function loadOrderReceipt(orderId) {
+      const container = document.getElementById(`audit-${orderId}`);
+      container.hidden = false;
+      const { data: path, error: pathError } = await cloud.rpc("admin_get_order_receipt", {
+        target_order_id: orderId
+      });
+      if (pathError || !path) {
+        container.innerHTML = `<div class="audit-item">${pathError ? `读取失败：${escapeHtml(pathError.message)}` : "该订单还没有上传付款凭证。"}</div>`;
+        return;
+      }
+      const { data, error } = await cloud.storage.from("payment-receipts").createSignedUrl(path, 600);
+      container.innerHTML = error
+        ? `<div class="audit-item">生成预览失败：${escapeHtml(error.message)}</div>`
+        : `<img class="receipt-preview" src="${escapeHtml(data.signedUrl)}" alt="付款凭证">`;
     }
 
     async function initializeCloudSession() {
