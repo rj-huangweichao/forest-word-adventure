@@ -699,6 +699,15 @@
     .order-status.cancelled { color: #984c3d; background: #fdebe5; }
     .checkout-note { padding: 12px 14px; color: #65531f; font-size: 12px; line-height: 1.6; background: #fff5cf; border-radius: 12px; }
     .purchase-action { width: 100%; margin-top: 13px; }
+    .admin-only { display: none; }
+    body.admin-mode .admin-only { display: initial; }
+    .admin-order-list { display: grid; gap: 10px; max-height: 480px; overflow: auto; margin-top: 16px; }
+    .admin-order { padding: 14px; background: #fff; border: 1px solid #dbe3d1; border-radius: 14px; }
+    .admin-order-head { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+    .admin-order h3 { margin: 0; font-size: 15px; }
+    .admin-order p { margin: 5px 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .admin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
+    .admin-actions button { min-height: 36px; padding: 0 12px; }
 
     @media (max-width: 980px) {
       .hero { grid-template-columns: 1fr 1fr; }
@@ -1001,6 +1010,7 @@
         <button class="learning-tool" id="reviewButton" type="button">错题复习<small>把答错单词集中练习，答对后自动移出。</small></button>
         <button class="learning-tool" id="recordsButton" type="button">学习记录<small>查看每次作答结果、时间和当前进度。</small></button>
         <button class="learning-tool parent-only" id="parentButton" type="button">家长管理<small>查看完成情况、正确率与休息设置。</small></button>
+        <button class="learning-tool admin-only" id="adminButton" type="button">订单管理<small>核验付款、开通会员和查看订单。</small></button>
         <button class="learning-tool" id="restButton" type="button">休息提醒<small>设置连续学习时长，到点友好提醒。</small></button>
       </div>
       <p class="format-note">正式账号的进度、错题和学习记录会加密传输并同步到 Supabase 云端；游客账号的数据仅保存在当前浏览器。</p>
@@ -1054,6 +1064,16 @@
           <div class="plan-list" id="planList"></div>
           <div class="checkout-note">
             <strong>购买流程：</strong>注册/登录 → 选择套餐 → 提交订单 → 联系运营并付款 → 后台核验 → 会员开通。
+          </div>
+
+          <div class="modal" id="adminModal" role="dialog" aria-modal="true" aria-labelledby="adminTitle">
+            <div class="modal-card">
+              <h2 id="adminTitle">订单管理后台</h2>
+              <p class="import-intro">仅管理员可查看并操作。先确认付款，再标记已付款或直接开通会员；所有操作都会写入审计记录。</p>
+              <div class="auth-note" id="adminNote">正在读取订单……</div>
+              <div class="admin-order-list" id="adminOrderList"></div>
+              <div class="modal-actions"><button class="primary" id="closeAdminButton" type="button">关闭</button></div>
+            </div>
           </div>
           <div class="order-list" id="orderList"></div>
           <div class="auth-note" id="purchaseNote">付款前请先提交订单并保留订单号。</div>
@@ -1217,6 +1237,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     let availablePlans = [];
     let currentMembership = null;
     let selectedPlanId = "";
+    let isAdmin = false;
 
     const $ = (id) => document.getElementById(id);
     const state = {
@@ -2040,6 +2061,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       document.body.classList.toggle("guest-mode", !signedIn);
       document.body.classList.toggle("parent-mode", signedIn && learningProfile.role === "parent");
       document.body.classList.toggle("child-mode", signedIn && learningProfile.role === "child");
+      document.body.classList.toggle("admin-mode", signedIn && isAdmin);
       if (signedIn) {
         $("profileName").textContent = learningProfile.name;
         $("profileRole").textContent = learningProfile.role === "parent" ? "家长模式 · 可管理资料和学习设置" : "儿童模式 · 专注闯关与复习";
@@ -2147,6 +2169,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         if (bindError) console.warn("家长账号绑定失败", bindError.message);
       }
       state.completed = [...learningProfile.completed];
+      await refreshAdminAccess();
+      await loadMembership();
       state.sessionStarted = Date.now();
       state.restShown = false;
       updateAccountUI();
@@ -2157,6 +2181,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       await saveLearningProfile();
       await cloud.auth.signOut();
       activeUser = null;
+      isAdmin = false;
       activeAccount = "";
       cloudReady = false;
       learningProfile = loadLearningProfile("");
@@ -2195,7 +2220,23 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         return;
       }
       currentMembership = data;
+      if (currentMembership?.status === "active" && currentMembership.expires_at &&
+          new Date(currentMembership.expires_at).getTime() <= Date.now()) {
+        currentMembership.status = "expired";
+      }
       updateMembershipStatus();
+    }
+
+    async function refreshAdminAccess() {
+      isAdmin = false;
+      if (!activeUser) return;
+      const { data, error } = await cloud.rpc("is_app_admin");
+      if (error) {
+        console.warn("读取管理员权限失败", error.message);
+        return;
+      }
+      isAdmin = data === true;
+      updateAccountUI();
     }
 
     async function loadPlansAndOrders() {
@@ -2319,6 +2360,71 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       }
     }
 
+    async function openAdminOrders() {
+      closeHelp();
+      if (!isAdmin) {
+        $("adminNote").className = "auth-note error";
+        $("adminNote").textContent = "当前账号没有管理员权限。";
+      }
+      $("adminModal").classList.add("show");
+      await loadAdminOrders();
+    }
+
+    function closeAdminOrders() {
+      $("adminModal").classList.remove("show");
+    }
+
+    async function loadAdminOrders() {
+      if (!isAdmin) return;
+      $("adminNote").className = "auth-note";
+      $("adminNote").textContent = "正在读取订单……";
+      $("adminOrderList").innerHTML = "";
+      const { data, error } = await cloud.rpc("admin_list_orders");
+      if (error) {
+        $("adminNote").className = "auth-note error";
+        $("adminNote").textContent = `读取失败：${error.message}`;
+        return;
+      }
+      $("adminNote").textContent = `共 ${data.length} 个订单。`;
+      $("adminOrderList").innerHTML = data.length ? data.map((order) => `
+        <article class="admin-order">
+          <div class="admin-order-head">
+            <div>
+              <h3>${escapeHtml(order.plan_name)} · ${escapeHtml(formatPrice(order.amount_cents, order.currency))}</h3>
+              <p>${escapeHtml(order.user_email)}<br>${escapeHtml(order.order_no)} · ${new Date(order.created_at).toLocaleString("zh-CN")}</p>
+              ${order.note ? `<p>备注：${escapeHtml(order.note)}</p>` : ""}
+            </div>
+            <span class="order-status ${order.status === "completed" ? "active" : order.status === "cancelled" ? "cancelled" : ""}">${orderStatusLabel(order.status)}</span>
+          </div>
+          <div class="admin-actions">
+            ${order.status === "pending" ? `<button class="secondary" type="button" data-admin-action="paid" data-order-id="${order.id}">确认已付款</button>` : ""}
+            ${["pending", "paid"].includes(order.status) ? `<button class="primary" type="button" data-admin-action="activate" data-order-id="${order.id}">开通会员</button>` : ""}
+          </div>
+        </article>
+      `).join("") : '<div class="empty-state">暂无订单。</div>';
+      document.querySelectorAll("[data-admin-action]").forEach((button) =>
+        button.addEventListener("click", () => changeAdminOrder(button.dataset.orderId, button.dataset.adminAction))
+      );
+    }
+
+    async function changeAdminOrder(orderId, action) {
+      const note = window.prompt(action === "activate" ? "开通备注（可选）" : "付款核验备注（可选）", "人工核验完成");
+      if (note === null) return;
+      const rpc = action === "activate" ? "admin_activate_order" : "admin_mark_order_paid";
+      const { error } = await cloud.rpc(rpc, {
+        target_order_id: orderId,
+        admin_note: note
+      });
+      if (error) {
+        $("adminNote").className = "auth-note error";
+        $("adminNote").textContent = `操作失败：${error.message}`;
+        return;
+      }
+      $("adminNote").className = "auth-note";
+      $("adminNote").textContent = action === "activate" ? "会员已开通。" : "订单已标记为已付款。";
+      await loadAdminOrders();
+    }
+
     async function initializeCloudSession() {
       try {
         const { data, error } = await cloud.auth.getSession();
@@ -2418,6 +2524,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("reviewButton").addEventListener("click", startWrongReview);
     $("recordsButton").addEventListener("click", () => openRecords());
     $("parentButton").addEventListener("click", () => openRecords(true));
+    $("adminButton").addEventListener("click", openAdminOrders);
     $("restButton").addEventListener("click", openRestSettings);
     $("accountButton").addEventListener("click", openAccount);
     $("buyButton").addEventListener("click", openPurchase);
@@ -2434,6 +2541,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("closeRecordsButton").addEventListener("click", closeRecords);
     $("saveRestButton").addEventListener("click", saveRestSettings);
     $("closePurchaseButton").addEventListener("click", closePurchase);
+    $("closeAdminButton").addEventListener("click", closeAdminOrders);
     $("submitOrderButton").addEventListener("click", submitOrder);
     $("dismissRestButton").addEventListener("click", dismissRestReminder);
     $("accountModal").addEventListener("click", (event) => {
@@ -2447,6 +2555,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     });
     $("purchaseModal").addEventListener("click", (event) => {
       if (event.target === $("purchaseModal")) closePurchase();
+    });
+    $("adminModal").addEventListener("click", (event) => {
+      if (event.target === $("adminModal")) closeAdminOrders();
     });
     $("helpModal").addEventListener("click", (event) => {
       if (event.target === $("helpModal")) closeHelp();
@@ -2500,6 +2611,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         closeRecords();
         $("restModal").classList.remove("show");
         closePurchase();
+        closeAdminOrders();
       }
       if ($("gameScreen").classList.contains("active") && !state.solved && ["1", "2", "3", "4"].includes(event.key)) {
         document.querySelectorAll(".answer-button")[Number(event.key) - 1]?.click();

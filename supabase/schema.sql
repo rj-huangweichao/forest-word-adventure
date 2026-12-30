@@ -256,3 +256,149 @@ $$;
 revoke all on function public.activate_manual_order(uuid, text) from public;
 revoke all on function public.activate_manual_order(uuid, text) from authenticated;
 grant execute on function public.activate_manual_order(uuid, text) to service_role;
+
+create table if not exists public.app_admins (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
+alter table public.app_admins enable row level security;
+
+create table if not exists public.order_audit (
+  id bigint generated always as identity primary key,
+  order_id uuid not null references public.orders(id) on delete cascade,
+  admin_id uuid not null references auth.users(id),
+  action text not null,
+  note text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.order_audit enable row level security;
+
+create or replace function public.is_app_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.app_admins where user_id = auth.uid()
+  );
+$$;
+
+grant execute on function public.is_app_admin() to authenticated;
+
+create or replace function public.admin_list_orders()
+returns table (
+  id uuid,
+  order_no text,
+  user_email text,
+  plan_name text,
+  amount_cents integer,
+  currency text,
+  status text,
+  payment_provider text,
+  note text,
+  created_at timestamptz,
+  completed_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+
+  return query
+  select
+    orders.id,
+    orders.order_no,
+    profiles.username,
+    plans.name,
+    orders.amount_cents,
+    orders.currency,
+    orders.status,
+    orders.payment_provider,
+    orders.note,
+    orders.created_at,
+    orders.completed_at
+  from public.orders
+  join public.profiles on profiles.id = orders.user_id
+  join public.plans on plans.id = orders.plan_id
+  order by orders.created_at desc
+  limit 200;
+end;
+$$;
+
+grant execute on function public.admin_list_orders() to authenticated;
+
+create or replace function public.admin_mark_order_paid(target_order_id uuid, admin_note text default null)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  target public.orders%rowtype;
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+
+  select * into target from public.orders where id = target_order_id for update;
+  if target.id is null then
+    raise exception 'order not found';
+  end if;
+  if target.status not in ('pending') then
+    raise exception 'order is not pending';
+  end if;
+
+  update public.orders
+  set status = 'paid',
+      note = coalesce(admin_note, note),
+      updated_at = now()
+  where id = target.id;
+
+  insert into public.order_audit(order_id, admin_id, action, note)
+  values (target.id, auth.uid(), 'mark_paid', admin_note);
+end;
+$$;
+
+grant execute on function public.admin_mark_order_paid(uuid, text) to authenticated;
+
+create or replace function public.admin_activate_order(target_order_id uuid, admin_note text default null)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_status text;
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+
+  select status into current_status
+  from public.orders
+  where id = target_order_id;
+
+  if current_status is null then
+    raise exception 'order not found';
+  end if;
+  if current_status not in ('pending', 'paid') then
+    raise exception 'order cannot be activated';
+  end if;
+
+  perform public.activate_manual_order(target_order_id, admin_note);
+
+  insert into public.order_audit(order_id, admin_id, action, note)
+  values (target_order_id, auth.uid(), 'activate', admin_note);
+end;
+$$;
+
+grant execute on function public.admin_activate_order(uuid, text) to authenticated;
