@@ -724,6 +724,14 @@
     .admin-actions button { min-height: 36px; padding: 0 12px; }
     .audit-list { display: grid; gap: 7px; margin-top: 11px; padding-top: 11px; border-top: 1px dashed #d5dfc8; }
     .audit-item { padding: 8px 10px; color: var(--muted); font-size: 11px; line-height: 1.45; background: #f7f9f2; border-radius: 9px; }
+    .admin-dashboard { display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; margin: 15px 0; }
+    .admin-metric { padding: 13px 9px; text-align: center; background: #f3f8e9; border: 1px solid #c8d7b6; border-radius: 12px; }
+    .admin-metric strong { display: block; color: var(--forest-dark); font-size: 23px; }
+    .admin-metric span { color: var(--muted); font-size: 10px; }
+    .admin-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 14px; }
+    .admin-toolbar select, .admin-toolbar button { min-height: 38px; padding: 0 11px; background: #fff; border: 1px solid #cbd8bc; border-radius: 9px; }
+    .admin-alert { display: none; margin: 12px 0; padding: 11px 13px; color: #8b4b1f; background: #fff2cd; border-radius: 11px; }
+    .admin-alert.show { display: block; }
 
     @media (max-width: 980px) {
       .hero { grid-template-columns: 1fr 1fr; }
@@ -814,6 +822,7 @@
       .stats-grid { grid-template-columns: 1fr; }
       .plan-list { grid-template-columns: 1fr; }
       .account-tools { grid-template-columns: 1fr; }
+      .admin-dashboard { grid-template-columns: repeat(2, 1fr); }
       .workflow-section { padding: 24px 14px 18px; }
       .ribbon-title { font-size: 18px; }
       .workflow-grid { gap: 12px; }
@@ -1109,6 +1118,19 @@
     <div class="modal-card">
       <h2 id="adminTitle">订单管理后台</h2>
       <p class="import-intro">仅管理员可查看并操作。所有付款确认、开通、取消和退款操作都会写入审计记录。</p>
+      <div class="admin-dashboard" id="adminDashboard"></div>
+      <div class="admin-alert" id="adminAlert"></div>
+      <div class="admin-toolbar">
+        <select id="adminStatusFilter" aria-label="订单状态筛选">
+          <option value="all">全部订单</option>
+          <option value="pending">待付款</option>
+          <option value="paid">待开通</option>
+          <option value="completed">已开通</option>
+          <option value="cancelled">已取消</option>
+          <option value="expired">已过期</option>
+        </select>
+        <button id="exportOrdersButton" type="button">导出订单 CSV</button>
+      </div>
       <div class="auth-note" id="adminNote">正在读取订单……</div>
       <div class="admin-order-list" id="adminOrderList"></div>
       <div class="admin-order-list" id="adminRefundList"></div>
@@ -2458,6 +2480,60 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       );
     }
 
+    async function loadAdminDashboard() {
+      if (!isAdmin) return;
+      const { data, error } = await cloud.rpc("admin_dashboard", { days_back: 30 });
+      if (error) {
+        $("adminDashboard").innerHTML = `<div class="empty-state">统计读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      const metrics = [
+        ["用户总数", data.total_users],
+        ["30 天新增", data.new_users],
+        ["30 天订单", data.orders],
+        ["已完成订单", data.completed_orders],
+        ["30 天收入", formatPrice(data.revenue_cents)],
+        ["有效会员", data.active_members],
+        ["待处理订单", data.pending_orders],
+        ["待处理退款", data.pending_refunds]
+      ];
+      $("adminDashboard").innerHTML = metrics.map(([label, value]) =>
+        `<div class="admin-metric"><strong>${escapeHtml(value)}</strong><span>${label}</span></div>`
+      ).join("");
+      const alertParts = [];
+      if (Number(data.pending_orders)) alertParts.push(`${data.pending_orders} 个订单待处理`);
+      if (Number(data.pending_refunds)) alertParts.push(`${data.pending_refunds} 个退款待审核`);
+      $("adminAlert").classList.toggle("show", alertParts.length > 0);
+      $("adminAlert").textContent = alertParts.length ? `运营提醒：${alertParts.join("，")}。` : "运营提醒：当前没有待处理事项。";
+    }
+
+    async function exportOrders() {
+      if (!isAdmin) return;
+      const { data, error } = await cloud.rpc("admin_export_orders", {
+        status_filter: $("adminStatusFilter").value
+      });
+      if (error) {
+        $("adminNote").className = "auth-note error";
+        $("adminNote").textContent = `导出失败：${error.message}`;
+        return;
+      }
+      const headers = ["订单ID", "订单号", "用户邮箱", "套餐", "金额分", "状态", "支付方式", "备注", "创建时间", "完成时间"];
+      const csvEscape = (value) => `"${String(value ?? "").replaceAll("\"", "\"\"")}"`;
+      const rows = data.map((row) => [
+        row.order_id, row.order_no, row.user_email, row.plan_name, row.amount_cents,
+        row.status, row.payment_provider, row.note, row.created_at, row.completed_at
+      ].map(csvEscape).join(","));
+      const blob = new Blob(["\uFEFF" + [headers.map(csvEscape).join(","), ...rows].join("\r\n")], {
+        type: "text/csv;charset=utf-8"
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `订单导出-${new Date().toISOString().slice(0, 10)}.csv`;
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
     async function handleUserOrderAction(button) {
       const action = button.dataset.userOrderAction;
       if (action === "cancel") {
@@ -2627,7 +2703,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("adminNote").textContent = "当前账号没有管理员权限。";
       }
       $("adminModal").classList.add("show");
-      await Promise.all([loadAdminOrders(), loadAdminRefunds()]);
+      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds()]);
     }
 
     function closeAdminOrders() {
@@ -2682,6 +2758,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       $("adminNote").className = "auth-note";
       $("adminNote").textContent = `退款已更新为“${refundStatusLabel(status)}”。`;
       await loadAdminRefunds();
+      await loadAdminDashboard();
     }
 
     async function loadAdminOrders() {
@@ -2695,8 +2772,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("adminNote").textContent = `读取失败：${error.message}`;
         return;
       }
-      $("adminNote").textContent = `共 ${data.length} 个订单。`;
-      $("adminOrderList").innerHTML = data.length ? data.map((order) => `
+      const statusFilter = $("adminStatusFilter").value;
+      const filtered = statusFilter === "all" ? data : data.filter((order) => order.status === statusFilter);
+      $("adminNote").textContent = `显示 ${filtered.length} / ${data.length} 个订单。`;
+      $("adminOrderList").innerHTML = filtered.length ? filtered.map((order) => `
         <article class="admin-order">
           <div class="admin-order-head">
             <div>
@@ -2744,7 +2823,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       }
       $("adminNote").className = "auth-note";
       $("adminNote").textContent = action === "activate" ? "会员已开通。" : "订单已标记为已付款。";
-      await loadAdminOrders();
+      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds()]);
     }
 
     async function loadOrderAudit(orderId) {
@@ -2880,6 +2959,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("recordsButton").addEventListener("click", () => openRecords());
     $("parentButton").addEventListener("click", () => openRecords(true));
     $("adminButton").addEventListener("click", openAdminOrders);
+    $("adminStatusFilter").addEventListener("change", loadAdminOrders);
+    $("exportOrdersButton").addEventListener("click", exportOrders);
     $("restButton").addEventListener("click", openRestSettings);
     $("accountButton").addEventListener("click", openAccount);
     $("buyButton").addEventListener("click", openPurchase);

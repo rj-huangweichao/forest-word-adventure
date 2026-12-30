@@ -855,3 +855,97 @@ end;
 $$;
 
 grant execute on function public.request_account_deletion() to authenticated;
+
+create or replace function public.admin_dashboard(days_back integer default 30)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  start_at timestamptz := now() - make_interval(days => greatest(1, least(coalesce(days_back, 30), 365)));
+  result jsonb;
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+
+  select jsonb_build_object(
+    'total_users', (select count(*) from public.profiles),
+    'new_users', (select count(*) from public.profiles where created_at >= start_at),
+    'orders', (select count(*) from public.orders where created_at >= start_at),
+    'pending_orders', (select count(*) from public.orders where status in ('pending', 'paid')),
+    'completed_orders', (select count(*) from public.orders where status = 'completed' and created_at >= start_at),
+    'revenue_cents', (select coalesce(sum(amount_cents), 0) from public.orders where status = 'completed' and created_at >= start_at),
+    'active_members', (select count(*) from public.memberships where status = 'active' and (expires_at is null or expires_at > now())),
+    'pending_refunds', (select count(*) from public.refunds where status in ('pending', 'approved')),
+    'daily_orders', (
+      select coalesce(jsonb_agg(jsonb_build_object('day', day, 'count', count) order by day), '[]'::jsonb)
+      from (
+        select date_trunc('day', created_at)::date as day, count(*)::integer as count
+        from public.orders where created_at >= start_at
+        group by 1
+      ) daily
+    ),
+    'status_counts', (
+      select jsonb_object_agg(status, count)
+      from (
+        select status, count(*)::integer as count
+        from public.orders where created_at >= start_at
+        group by status
+      ) statuses
+    )
+  ) into result;
+
+  return result;
+end;
+$$;
+
+grant execute on function public.admin_dashboard(integer) to authenticated;
+
+create or replace function public.admin_export_orders(status_filter text default 'all')
+returns table (
+  order_id uuid,
+  order_no text,
+  user_email text,
+  plan_name text,
+  amount_cents integer,
+  status text,
+  payment_provider text,
+  note text,
+  created_at timestamptz,
+  completed_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+
+  return query
+  select
+    orders.id,
+    orders.order_no,
+    profiles.username,
+    plans.name,
+    orders.amount_cents,
+    orders.status,
+    orders.payment_provider,
+    orders.note,
+    orders.created_at,
+    orders.completed_at
+  from public.orders
+  join public.profiles on profiles.id = orders.user_id
+  join public.plans on plans.id = orders.plan_id
+  where status_filter = 'all' or orders.status = status_filter
+  order by orders.created_at desc
+  limit 5000;
+end;
+$$;
+
+grant execute on function public.admin_export_orders(text) to authenticated;
