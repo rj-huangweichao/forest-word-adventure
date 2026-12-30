@@ -26,10 +26,6 @@ create policy "Parents can read linked children"
   using (
     role = 'child'
     and parent_id = auth.uid()
-    and exists (
-      select 1 from public.profiles as parent
-      where parent.id = auth.uid() and parent.role = 'parent'
-    )
   );
 
 drop policy if exists "Users can create own profile" on public.profiles;
