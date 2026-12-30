@@ -1349,3 +1349,136 @@ end;
 $$;
 
 grant execute on function public.set_child_daily_goal(uuid, integer) to authenticated;
+
+create table if not exists public.achievements (
+  id text primary key,
+  name text not null,
+  description text not null,
+  icon text not null,
+  threshold_kind text not null,
+  threshold integer not null check (threshold > 0),
+  sort_order integer not null default 0
+);
+
+create table if not exists public.user_achievements (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  achievement_id text not null references public.achievements(id) on delete cascade,
+  unlocked_at timestamptz not null default now(),
+  primary key (user_id, achievement_id)
+);
+
+insert into public.achievements(id, name, description, icon, threshold_kind, threshold, sort_order)
+values
+  ('first_correct', '首次答对', '第一次答对一个单词。', 'star', 'correct_total', 1, 1),
+  ('ten_correct', '十词小能手', '累计答对 10 个单词。', 'leaf', 'correct_total', 10, 2),
+  ('fifty_correct', '词汇探险家', '累计答对 50 个单词。', 'trophy', 'correct_total', 50, 3),
+  ('three_day_streak', '三日坚持', '连续学习 3 天。', 'heart', 'streak_days', 3, 4),
+  ('seven_day_streak', '一周冒险家', '连续学习 7 天。', 'trophy', 'streak_days', 7, 5),
+  ('first_goal', '目标达人', '累计完成一次每日目标。', 'check', 'goal_days', 1, 6),
+  ('five_goals', '自律小榜样', '累计完成 5 次每日目标。', 'star', 'goal_days', 5, 7)
+on conflict (id) do update set
+  name = excluded.name,
+  description = excluded.description,
+  icon = excluded.icon,
+  threshold_kind = excluded.threshold_kind,
+  threshold = excluded.threshold,
+  sort_order = excluded.sort_order;
+
+alter table public.achievements enable row level security;
+alter table public.user_achievements enable row level security;
+
+drop policy if exists "Authenticated users can read achievements" on public.achievements;
+create policy "Authenticated users can read achievements"
+  on public.achievements for select to authenticated
+  using (true);
+
+drop policy if exists "Users can read own achievements" on public.user_achievements;
+create policy "Users can read own achievements"
+  on public.user_achievements for select to authenticated
+  using (user_id = auth.uid());
+
+grant select on public.achievements to authenticated;
+grant select on public.user_achievements to authenticated;
+
+create or replace function public.sync_my_achievements()
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  metrics jsonb := public.get_learning_summary();
+  correct_total integer;
+  profile_state jsonb;
+  unlocked integer := 0;
+  inserted_id text;
+  item record;
+begin
+  if auth.uid() is null then
+    raise exception 'not authenticated';
+  end if;
+
+  select state into profile_state from public.profiles where id = auth.uid();
+  select count(*) into correct_total
+  from jsonb_array_elements(coalesce(profile_state -> 'records', '[]'::jsonb)) entry
+  where (entry ->> 'correct')::boolean is true;
+
+  for item in select * from public.achievements loop
+    if (
+      item.threshold_kind = 'correct_total' and correct_total >= item.threshold
+    ) or (
+      item.threshold_kind = 'streak_days' and coalesce((metrics ->> 'streak_days')::integer, 0) >= item.threshold
+    ) or (
+      item.threshold_kind = 'goal_days' and coalesce((metrics ->> 'goal_days')::integer, 0) >= item.threshold
+    ) then
+      insert into public.user_achievements(user_id, achievement_id)
+      values (auth.uid(), item.id)
+      on conflict do nothing
+      returning achievement_id into inserted_id;
+
+      if inserted_id is not null then
+        unlocked := unlocked + 1;
+        insert into public.notifications(user_id, type, title, body, link)
+        values (
+          auth.uid(),
+          'achievement',
+          '解锁成就：' || item.name,
+          item.description,
+          'achievements'
+        );
+        inserted_id := null;
+      end if;
+    end if;
+  end loop;
+
+  return unlocked;
+end;
+$$;
+
+grant execute on function public.sync_my_achievements() to authenticated;
+
+create or replace function public.list_my_achievements()
+returns table (
+  id text,
+  name text,
+  description text,
+  icon text,
+  threshold_kind text,
+  threshold integer,
+  unlocked_at timestamptz,
+  sort_order integer
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select a.id, a.name, a.description, a.icon, a.threshold_kind, a.threshold,
+         ua.unlocked_at, a.sort_order
+  from public.achievements a
+  left join public.user_achievements ua
+    on ua.achievement_id = a.id and ua.user_id = auth.uid()
+  order by a.sort_order;
+$$;
+
+grant execute on function public.list_my_achievements() to authenticated;

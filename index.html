@@ -736,6 +736,16 @@
     .goal-streak { text-align: right; color: #8a5b22; font-weight: 900; }
     .goal-input { width: 72px; min-height: 32px; padding: 0 7px; border: 1px solid #bdcaad; border-radius: 7px; }
     .goal-save { min-height: 31px; margin-left: 6px; padding: 0 9px; color: #fff; font-size: 11px; font-weight: 900; background: var(--forest); border: 0; border-radius: 7px; cursor: pointer; }
+    .achievement-summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 13px 0; padding: 14px 16px; background: #edf5df; border: 1px solid #bdd0a7; border-radius: 14px; }
+    .achievement-summary[hidden] { display: none; }
+    .achievement-summary strong { display: block; }
+    .achievement-summary small { color: var(--muted); }
+    .achievement-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 14px; }
+    .achievement-card { position: relative; padding: 14px 12px 13px 58px; min-height: 72px; background: #fff; border: 1px solid #dce3d3; border-radius: 13px; }
+    .achievement-card.locked { filter: grayscale(1); opacity: .48; }
+    .achievement-card svg { position: absolute; top: 18px; left: 15px; width: 31px; height: 31px; color: #dfa62f; }
+    .achievement-card strong { display: block; font-size: 13px; }
+    .achievement-card small { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; line-height: 1.4; }
     .checkout-note { padding: 12px 14px; color: #65531f; font-size: 12px; line-height: 1.6; background: #fff5cf; border-radius: 12px; }
     .purchase-action { width: 100%; margin-top: 13px; }
     .admin-only { display: none; }
@@ -848,6 +858,7 @@
       .plan-list { grid-template-columns: 1fr; }
       .account-tools { grid-template-columns: 1fr; }
       .admin-dashboard { grid-template-columns: repeat(2, 1fr); }
+      .achievement-grid { grid-template-columns: 1fr; }
       .workflow-section { padding: 24px 14px 18px; }
       .ribbon-title { font-size: 18px; }
       .workflow-grid { gap: 12px; }
@@ -943,6 +954,11 @@
               <path d="m28 177 13 5 13-5" fill="none" stroke="#d78a3a" stroke-width="4"/>
             </svg>
           </div>
+        </section>
+
+        <section class="achievement-summary" id="achievementSummary" hidden>
+          <span><strong id="achievementSummaryTitle">成就墙</strong><small id="achievementSummaryText">继续学习，解锁更多徽章。</small></span>
+          <button class="secondary" id="achievementButton" type="button">查看全部徽章</button>
         </section>
 
         <section class="benefit-strip" aria-label="核心学习特色">
@@ -1209,6 +1225,15 @@
           <button class="secondary" id="markReadButton" type="button">全部标为已读</button>
           <button class="primary" id="closeNotificationButton" type="button">关闭</button>
         </div>
+
+        <div class="modal" id="achievementModal" role="dialog" aria-modal="true" aria-labelledby="achievementTitle">
+          <div class="modal-card">
+            <h2 id="achievementTitle">我的成就徽章</h2>
+            <p class="import-intro" id="achievementIntro"></p>
+            <div class="achievement-grid" id="achievementGrid"></div>
+            <div class="modal-actions"><button class="primary" id="closeAchievementButton" type="button">继续冒险</button></div>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -1272,6 +1297,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_YimAFTRuuTT7irP0al7Dqw_0r7ujot6";
     const cloud = supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
       auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+    });
+    $("achievementModal").addEventListener("click", (event) => {
+      if (event.target === $("achievementModal")) $("achievementModal").classList.remove("show");
     });
 
     const defaultCategories = [
@@ -1425,7 +1453,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     function saveProgress() {
       learningProfile.completed = [...state.completed];
       saveLearningProfile();
-      if (correct) setTimeout(refreshDailyGoal, 250);
+      if (correct) setTimeout(() => {
+        refreshDailyGoal();
+        syncAchievements();
+      }, 250);
     }
 
     function emptyLearningProfile(name = "游客", role = "child") {
@@ -2299,6 +2330,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       await refreshAdminAccess();
       await loadMembership();
       await refreshDailyGoal();
+      await syncAchievements();
       await refreshNotificationCount();
       state.sessionStarted = Date.now();
       state.restShown = false;
@@ -2359,6 +2391,49 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         ? `已获得今日完成奖励，累计达标 ${Number(summary?.goal_days || 0)} 天。`
         : `再答对 ${Math.max(0, goal - today)} 个单词，就能完成今天的小目标。`;
       $("goalStreak").textContent = `连续 ${streak} 天`;
+    }
+
+    async function syncAchievements() {
+      if (!activeUser) {
+        $("achievementSummary").hidden = true;
+        return;
+      }
+      const { error } = await cloud.rpc("sync_my_achievements");
+      if (error) {
+        console.warn("同步成就失败", error.message);
+        return;
+      }
+      await refreshAchievementSummary();
+    }
+
+    async function refreshAchievementSummary() {
+      const { data, error } = await cloud.rpc("list_my_achievements");
+      if (error) return;
+      const unlocked = data.filter((item) => item.unlocked_at).length;
+      $("achievementSummary").hidden = false;
+      $("achievementSummaryTitle").textContent = `已解锁 ${unlocked} / ${data.length} 枚成就`;
+      $("achievementSummaryText").textContent = unlocked
+        ? `最近解锁成就后可在消息中心收到提醒。继续学习，下一枚徽章就在前方。`
+        : "第一次答对、连续学习和完成每日目标，都能解锁专属徽章。";
+    }
+
+    async function openAchievements() {
+      if (!activeUser) return;
+      $("achievementModal").classList.add("show");
+      const { data, error } = await cloud.rpc("list_my_achievements");
+      if (error) {
+        $("achievementGrid").innerHTML = `<div class="empty-state">读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      const unlocked = data.filter((item) => item.unlocked_at).length;
+      $("achievementIntro").textContent = `已解锁 ${unlocked} / ${data.length} 枚成就。`;
+      $("achievementGrid").innerHTML = data.map((item) => `
+        <article class="achievement-card ${item.unlocked_at ? "" : "locked"}">
+          <svg aria-hidden="true"><use href="#i-${escapeHtml(["star", "leaf", "trophy", "heart", "check"].includes(item.icon) ? item.icon : "star")}"></use></svg>
+          <strong>${escapeHtml(item.name)}</strong>
+          <small>${escapeHtml(item.description)}${item.unlocked_at ? `<br>解锁于 ${new Date(item.unlocked_at).toLocaleDateString("zh-CN")}` : ""}</small>
+        </article>
+      `).join("");
     }
 
     async function requestPasswordReset() {
@@ -3206,6 +3281,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("accountButton").addEventListener("click", openAccount);
     $("buyButton").addEventListener("click", openPurchase);
     $("profileBuyButton").addEventListener("click", openPurchase);
+    $("achievementButton").addEventListener("click", openAchievements);
+    $("closeAchievementButton").addEventListener("click", () => $("achievementModal").classList.remove("show"));
     $("linkParentButton").addEventListener("click", openParentLink);
     $("linkChildButton").addEventListener("click", openParentLink);
     $("createLinkCodeButton").addEventListener("click", createLinkCode);
@@ -3314,6 +3391,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("legalModal").classList.remove("show");
         $("linkModal").classList.remove("show");
         $("notificationModal").classList.remove("show");
+        $("achievementModal").classList.remove("show");
       }
       if ($("gameScreen").classList.contains("active") && !state.solved && ["1", "2", "3", "4"].includes(event.key)) {
         document.querySelectorAll(".answer-button")[Number(event.key) - 1]?.click();
