@@ -1259,7 +1259,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       if (activeUser && cloudReady) {
         const { error } = await cloud.from("profiles").upsert({
           id: activeUser.id,
-          username: learningProfile.name,
+          username: activeUser.email,
           role: learningProfile.role,
           state: learningProfile,
           updated_at: new Date().toISOString()
@@ -2089,7 +2089,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         learningProfile = {
           ...learningProfile,
           ...profile.state,
-          name: profile.username || learningProfile.name,
+          name: profile.state?.name || learningProfile.name,
           role: profile.role || learningProfile.role
         };
         if (Array.isArray(learningProfile.library) && learningProfile.library.length) {
