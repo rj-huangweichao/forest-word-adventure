@@ -120,3 +120,139 @@ $$;
 grant execute on function public.bind_parent_account(text) to authenticated;
 grant usage on schema public to authenticated;
 grant select, insert, update on public.profiles to authenticated;
+
+create table if not exists public.plans (
+  id text primary key,
+  name text not null,
+  description text not null default '',
+  price_cents integer not null check (price_cents >= 0),
+  currency text not null default 'CNY',
+  duration_days integer,
+  sort_order integer not null default 0,
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.orders (
+  id uuid primary key default gen_random_uuid(),
+  order_no text not null unique default (
+    'WA' || to_char(now(), 'YYYYMMDDHH24MISS') || lpad((random() * 9999)::integer::text, 4, '0')
+  ),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  plan_id text not null references public.plans(id),
+  amount_cents integer not null check (amount_cents >= 0),
+  currency text not null default 'CNY',
+  status text not null default 'pending'
+    check (status in ('pending', 'paid', 'completed', 'cancelled', 'expired')),
+  payment_provider text not null default 'manual',
+  provider_reference text,
+  note text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+
+create table if not exists public.memberships (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  plan_id text references public.plans(id),
+  order_id uuid references public.orders(id),
+  status text not null check (status in ('active', 'expired', 'cancelled')),
+  starts_at timestamptz not null default now(),
+  expires_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists orders_user_created_idx on public.orders(user_id, created_at desc);
+create index if not exists memberships_user_created_idx on public.memberships(user_id, created_at desc);
+
+alter table public.plans enable row level security;
+alter table public.orders enable row level security;
+alter table public.memberships enable row level security;
+
+drop policy if exists "Authenticated users can read active plans" on public.plans;
+create policy "Authenticated users can read active plans"
+  on public.plans for select to authenticated
+  using (active = true);
+
+drop policy if exists "Users can read own orders" on public.orders;
+create policy "Users can read own orders"
+  on public.orders for select to authenticated
+  using (user_id = auth.uid());
+
+drop policy if exists "Users can create own manual orders" on public.orders;
+create policy "Users can create own manual orders"
+  on public.orders for insert to authenticated
+  with check (
+    user_id = auth.uid()
+    and payment_provider = 'manual'
+    and status = 'pending'
+    and exists (
+      select 1 from public.plans
+      where plans.id = plan_id
+        and plans.active = true
+        and plans.price_cents = amount_cents
+        and plans.currency = orders.currency
+    )
+  );
+
+drop policy if exists "Users can read own memberships" on public.memberships;
+create policy "Users can read own memberships"
+  on public.memberships for select to authenticated
+  using (user_id = auth.uid());
+
+grant select on public.plans to authenticated;
+grant select, insert on public.orders to authenticated;
+grant select on public.memberships to authenticated;
+
+insert into public.plans (id, name, description, price_cents, currency, duration_days, sort_order, active)
+values
+  ('monthly_demo', '月度会员', '云端同步、家长管理与跨设备学习记录。价格为待确认示例值。', 1, 'CNY', 30, 10, false),
+  ('yearly_demo', '年度会员', '全年云端同步、家长管理与跨设备学习记录。价格为待确认示例值。', 1, 'CNY', 365, 20, false)
+on conflict (id) do nothing;
+
+create or replace function public.activate_manual_order(target_order_id uuid, admin_note text default null)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  target public.orders%rowtype;
+  target_plan public.plans%rowtype;
+  new_expiry timestamptz;
+begin
+  select * into target from public.orders where id = target_order_id for update;
+  if target.id is null then
+    raise exception 'order not found';
+  end if;
+  if target.status = 'completed' then
+    return;
+  end if;
+
+  select * into target_plan from public.plans where id = target.plan_id;
+  new_expiry := case
+    when target_plan.duration_days is null then null
+    else now() + make_interval(days => target_plan.duration_days)
+  end;
+
+  update public.orders
+  set status = 'completed',
+      note = coalesce(admin_note, note),
+      completed_at = now(),
+      updated_at = now()
+  where id = target.id;
+
+  update public.memberships
+  set status = 'expired', updated_at = greatest(updated_at, now())
+  where user_id = target.user_id and status = 'active';
+
+  insert into public.memberships(user_id, plan_id, order_id, status, starts_at, expires_at)
+  values (target.user_id, target.plan_id, target.id, 'active', now(), new_expiry);
+end;
+$$;
+
+revoke all on function public.activate_manual_order(uuid, text) from public;
+revoke all on function public.activate_manual_order(uuid, text) from authenticated;
+grant execute on function public.activate_manual_order(uuid, text) to service_role;
