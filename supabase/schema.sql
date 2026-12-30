@@ -1188,6 +1188,7 @@ $$;
 
 grant execute on function public.unlink_child(uuid) to authenticated;
 
+drop function if exists public.list_linked_children();
 create or replace function public.list_linked_children()
 returns table (
   id uuid,
@@ -1196,6 +1197,7 @@ returns table (
   completed_count integer,
   wrong_count integer,
   record_count integer,
+  daily_goal integer,
   updated_at timestamptz
 )
 language plpgsql
@@ -1219,6 +1221,7 @@ begin
     coalesce(jsonb_array_length(child.state -> 'completed'), 0),
     coalesce(jsonb_array_length(child.state -> 'wrongWords'), 0),
     coalesce(jsonb_array_length(child.state -> 'records'), 0),
+    child.daily_goal,
     child.updated_at
   from public.profiles child
   where child.parent_id = auth.uid() and child.role = 'child'
@@ -1251,3 +1254,98 @@ end;
 $$;
 
 grant execute on function public.get_child_parent() to authenticated;
+
+alter table public.profiles
+  add column if not exists daily_goal integer not null default 10
+  check (daily_goal between 1 and 100);
+
+create or replace function public.get_learning_summary()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  records jsonb;
+  goal integer;
+  today_count integer;
+  streak_days integer;
+  goal_days integer;
+begin
+  select state -> 'records', daily_goal
+  into records, goal
+  from public.profiles
+  where id = auth.uid();
+
+  records := coalesce(records, '[]'::jsonb);
+
+  select count(*) into today_count
+  from jsonb_array_elements(records) item
+  where (item ->> 'correct')::boolean is true
+    and to_timestamp((item ->> 'time')::double precision / 1000) >= date_trunc('day', now())
+    and to_timestamp((item ->> 'time')::double precision / 1000) < date_trunc('day', now()) + interval '1 day';
+
+  with study_days as (
+    select distinct date_trunc('day', to_timestamp((item ->> 'time')::double precision / 1000))::date as day
+    from jsonb_array_elements(records) item
+  ),
+  numbered as (
+    select day, row_number() over (order by day desc) as rn
+    from study_days
+    where day <= current_date
+  ),
+  consecutive as (
+    select count(*)::integer as value
+    from numbered
+    where day = current_date - (rn - 1)
+  )
+  select value into streak_days from consecutive;
+
+  with per_day as (
+    select date_trunc('day', to_timestamp((item ->> 'time')::double precision / 1000))::date as day,
+           count(*) filter (where (item ->> 'correct')::boolean) as correct_count
+    from jsonb_array_elements(records) item
+    group by 1
+  )
+  select count(*)::integer into goal_days
+  from per_day
+  where correct_count >= coalesce(goal, 10);
+
+  return jsonb_build_object(
+    'daily_goal', coalesce(goal, 10),
+    'today_correct', coalesce(today_count, 0),
+    'streak_days', coalesce(streak_days, 0),
+    'goal_days', coalesce(goal_days, 0)
+  );
+end;
+$$;
+
+grant execute on function public.get_learning_summary() to authenticated;
+
+create or replace function public.set_child_daily_goal(child_user_id uuid, new_goal integer)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new_goal not between 1 and 100 then
+    raise exception 'goal must be between 1 and 100';
+  end if;
+  if not exists (
+    select 1 from public.profiles
+    where id = child_user_id
+      and role = 'child'
+      and parent_id = auth.uid()
+  ) then
+    raise exception 'linked child not found';
+  end if;
+
+  update public.profiles
+  set daily_goal = new_goal, updated_at = now()
+  where id = child_user_id;
+end;
+$$;
+
+grant execute on function public.set_child_daily_goal(uuid, integer) to authenticated;

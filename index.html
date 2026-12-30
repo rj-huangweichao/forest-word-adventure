@@ -728,6 +728,14 @@
     .child-link-row strong { font-size: 13px; }
     .child-link-row small { color: var(--muted); font-size: 11px; }
     .child-link-row button { grid-row: 1 / span 2; grid-column: 2; align-self: center; }
+    .goal-card { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; margin: 22px 0; padding: 18px 20px; background: #fff8dc; border: 2px solid #dfbd59; border-radius: 18px; }
+    .goal-card[hidden] { display: none; }
+    .goal-ring { display: grid; width: 62px; height: 62px; place-items: center; color: var(--forest-dark); font-size: 17px; font-weight: 900; background: conic-gradient(var(--forest) var(--goal-progress, 0%), #e8e6d4 0); border: 7px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #dfbd59; }
+    .goal-copy strong { display: block; margin-bottom: 4px; }
+    .goal-copy small { color: var(--muted); line-height: 1.5; }
+    .goal-streak { text-align: right; color: #8a5b22; font-weight: 900; }
+    .goal-input { width: 72px; min-height: 32px; padding: 0 7px; border: 1px solid #bdcaad; border-radius: 7px; }
+    .goal-save { min-height: 31px; margin-left: 6px; padding: 0 9px; color: #fff; font-size: 11px; font-weight: 900; background: var(--forest); border: 0; border-radius: 7px; cursor: pointer; }
     .checkout-note { padding: 12px 14px; color: #65531f; font-size: 12px; line-height: 1.6; background: #fff5cf; border-radius: 12px; }
     .purchase-action { width: 100%; margin-top: 13px; }
     .admin-only { display: none; }
@@ -954,6 +962,12 @@
             <span class="benefit-icon"><svg aria-hidden="true"><use href="#i-trophy"></use></svg></span>
             <strong>闯关收徽章</strong><p>星星、生命值与小岛徽章，让记忆更有动力。</p>
           </article>
+        </section>
+
+        <section class="goal-card" id="dailyGoalCard" hidden aria-label="今日学习目标">
+          <div class="goal-ring" id="goalRing">0/10</div>
+          <div class="goal-copy"><strong id="goalTitle">今日学习目标</strong><small id="goalText">答对单词，完成今天的小目标。</small></div>
+          <div class="goal-streak" id="goalStreak">连续 0 天</div>
         </section>
 
         <section class="map-section">
@@ -1411,6 +1425,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     function saveProgress() {
       learningProfile.completed = [...state.completed];
       saveLearningProfile();
+      if (correct) setTimeout(refreshDailyGoal, 250);
     }
 
     function emptyLearningProfile(name = "游客", role = "child") {
@@ -2283,6 +2298,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       state.completed = [...learningProfile.completed];
       await refreshAdminAccess();
       await loadMembership();
+      await refreshDailyGoal();
       await refreshNotificationCount();
       state.sessionStarted = Date.now();
       state.restShown = false;
@@ -2318,6 +2334,31 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       learningProfile.name = trimmed;
       await saveLearningProfile();
       updateAccountUI();
+    }
+
+    async function refreshDailyGoal() {
+      if (!activeUser) {
+        $("dailyGoalCard").hidden = true;
+        return;
+      }
+      const { data, error } = await cloud.rpc("get_learning_summary");
+      if (error) {
+        $("dailyGoalCard").hidden = true;
+        return;
+      }
+      const summary = Array.isArray(data) ? data[0] : data;
+      const goal = Number(summary?.daily_goal || 10);
+      const today = Number(summary?.today_correct || 0);
+      const streak = Number(summary?.streak_days || 0);
+      const percent = Math.min(100, Math.round(today / goal * 100));
+      $("dailyGoalCard").hidden = false;
+      $("goalRing").style.setProperty("--goal-progress", `${percent}%`);
+      $("goalRing").textContent = `${today}/${goal}`;
+      $("goalTitle").textContent = today >= goal ? "今日目标完成！" : "今日学习目标";
+      $("goalText").textContent = today >= goal
+        ? `已获得今日完成奖励，累计达标 ${Number(summary?.goal_days || 0)} 天。`
+        : `再答对 ${Math.max(0, goal - today)} 个单词，就能完成今天的小目标。`;
+      $("goalStreak").textContent = `连续 ${streak} 天`;
     }
 
     async function requestPasswordReset() {
@@ -2457,13 +2498,37 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       $("linkedChildrenList").innerHTML = data.length ? data.map((child) => `
         <div class="child-link-row">
           <strong>${escapeHtml(child.display_name)} · ${escapeHtml(child.email)}</strong>
-          <small>已完成 ${child.completed_count} · 待复习 ${child.wrong_count} · 记录 ${child.record_count}</small>
+          <small>已完成 ${child.completed_count} · 待复习 ${child.wrong_count} · 记录 ${child.record_count}<br>
+            每日目标 <input class="goal-input" type="number" min="1" max="100" value="${child.daily_goal || 10}" data-goal-input="${child.id}">
+            <button class="goal-save" type="button" data-goal-save="${child.id}">保存</button>
+          </small>
           <button class="secondary" type="button" data-unlink-child="${child.id}">解绑</button>
         </div>
       `).join("") : '<div class="empty-state">还没有关联儿童账号。</div>';
       document.querySelectorAll("[data-unlink-child]").forEach((button) =>
         button.addEventListener("click", () => unlinkChild(button.dataset.unlinkChild))
       );
+      document.querySelectorAll("[data-goal-save]").forEach((button) =>
+        button.addEventListener("click", () => saveChildGoal(button.dataset.goalSave))
+      );
+    }
+
+    async function saveChildGoal(childId) {
+      const input = document.querySelector(`[data-goal-input="${childId}"]`);
+      const goal = Number(input.value);
+      if (!Number.isInteger(goal) || goal < 1 || goal > 100) {
+        window.alert("每日目标需为 1–100 的整数。");
+        return;
+      }
+      const { error } = await cloud.rpc("set_child_daily_goal", {
+        child_user_id: childId,
+        new_goal: goal
+      });
+      if (error) {
+        window.alert(`保存失败：${error.message}`);
+        return;
+      }
+      window.alert("每日目标已更新。");
     }
 
     async function unlinkChild(childId) {
@@ -3260,6 +3325,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       if (activeUser) {
         loadMembership();
         refreshNotificationCount();
+        refreshDailyGoal();
       }
     }, 120000);
     document.addEventListener("visibilitychange", () => {
