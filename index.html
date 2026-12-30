@@ -699,6 +699,12 @@
     .order-status.cancelled { color: #984c3d; background: #fdebe5; }
     .receipt-action { grid-column: 1 / -1; justify-self: start; min-height: 34px; padding: 0 10px; color: var(--forest-dark); font-size: 11px; font-weight: 900; background: #edf5df; border: 1px solid #a9bc8f; border-radius: 9px; cursor: pointer; }
     .receipt-preview { max-width: 100%; margin-top: 11px; border: 1px solid #dce3d3; border-radius: 12px; }
+    .order-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 7px; margin-top: 5px; }
+    .order-actions button { min-height: 32px; padding: 0 10px; color: var(--forest-dark); font-size: 11px; font-weight: 900; background: #f1f5e8; border: 1px solid #b9c8a5; border-radius: 8px; cursor: pointer; }
+    .refund-list { display: grid; gap: 8px; margin-top: 14px; }
+    .refund-row { padding: 12px; background: #fff8dc; border: 1px solid #dec773; border-radius: 11px; }
+    .refund-row strong { display: block; font-size: 13px; }
+    .refund-row small { color: #75683f; line-height: 1.5; }
     .checkout-note { padding: 12px 14px; color: #65531f; font-size: 12px; line-height: 1.6; background: #fff5cf; border-radius: 12px; }
     .purchase-action { width: 100%; margin-top: 13px; }
     .admin-only { display: none; }
@@ -1076,10 +1082,12 @@
               <p class="import-intro">仅管理员可查看并操作。先确认付款，再标记已付款或直接开通会员；所有操作都会写入审计记录。</p>
               <div class="auth-note" id="adminNote">正在读取订单……</div>
               <div class="admin-order-list" id="adminOrderList"></div>
+              <div class="admin-order-list" id="adminRefundList"></div>
               <div class="modal-actions"><button class="primary" id="closeAdminButton" type="button">关闭</button></div>
             </div>
           </div>
           <div class="order-list" id="orderList"></div>
+          <div class="refund-list" id="myRefundList"></div>
           <div class="auth-note" id="purchaseNote">付款前请先提交订单并保留订单号。</div>
           <div class="modal-actions">
             <button class="secondary" id="closePurchaseButton" type="button">关闭</button>
@@ -2291,11 +2299,77 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           <small>订单 ${escapeHtml(order.order_no)} · ${new Date(order.created_at).toLocaleString("zh-CN")}</small>
           <span class="order-status ${order.status === "completed" ? "active" : order.status === "cancelled" ? "cancelled" : ""}">${orderStatusLabel(order.status)}</span>
           ${order.status === "pending" ? `<button class="receipt-action" type="button" data-receipt-order="${order.id}">${order.receipt_path ? "重新上传付款凭证" : "上传付款凭证"}</button>` : ""}
+          <div class="order-actions">
+            ${["pending", "paid"].includes(order.status) ? `<button type="button" data-user-order-action="cancel" data-order-id="${order.id}">取消订单</button>` : ""}
+            ${order.status === "completed" && Date.now() - new Date(order.created_at).getTime() <= 7 * 86400000 ? `<button type="button" data-user-order-action="refund" data-order-id="${order.id}" data-amount="${order.amount_cents}">申请退款</button>` : ""}
+          </div>
         </div>
       `).join("") : '<div class="empty-state">还没有购买订单。</div>';
       document.querySelectorAll("[data-receipt-order]").forEach((button) =>
         button.addEventListener("click", () => chooseReceipt(button.dataset.receiptOrder))
       );
+      document.querySelectorAll("[data-user-order-action]").forEach((button) =>
+        button.addEventListener("click", () => handleUserOrderAction(button))
+      );
+    }
+
+    async function handleUserOrderAction(button) {
+      const action = button.dataset.userOrderAction;
+      if (action === "cancel") {
+        if (!window.confirm("确定取消这个待处理订单吗？")) return;
+        const { error } = await cloud.rpc("cancel_pending_order", { target_order_id: button.dataset.orderId });
+        if (error) {
+          $("purchaseNote").className = "auth-note error";
+          $("purchaseNote").textContent = `取消失败：${error.message}`;
+          return;
+        }
+        $("purchaseNote").className = "auth-note";
+        $("purchaseNote").textContent = "订单已取消。";
+        await loadMyOrders();
+        return;
+      }
+      const reason = window.prompt("请填写退款原因（至少 5 个字）", "申请退款");
+      if (reason === null) return;
+      if (reason.trim().length < 5) {
+        $("purchaseNote").className = "auth-note error";
+        $("purchaseNote").textContent = "退款原因至少需要 5 个字。";
+        return;
+      }
+      const { error } = await cloud.from("refunds").insert({
+        order_id: button.dataset.orderId,
+        user_id: activeUser.id,
+        amount_cents: Number(button.dataset.amount),
+        reason: reason.trim()
+      });
+      if (error) {
+        $("purchaseNote").className = "auth-note error";
+        $("purchaseNote").textContent = `退款申请失败：${error.message}`;
+        return;
+      }
+      $("purchaseNote").className = "auth-note";
+      $("purchaseNote").textContent = "退款申请已提交，管理员会进行审核。";
+      await loadMyRefunds();
+    }
+
+    async function loadMyRefunds() {
+      if (!activeUser) return;
+      const { data, error } = await cloud.from("refunds")
+        .select("status,amount_cents,reason,created_at,orders(order_no)")
+        .eq("user_id", activeUser.id)
+        .order("created_at", { ascending: false });
+      if (error) return;
+      const existing = document.getElementById("myRefundList");
+      if (!existing || !data?.length) return;
+      existing.innerHTML = data.map((refund) => `
+        <div class="refund-row">
+          <strong>${escapeHtml(refund.orders?.order_no || "")} · ${escapeHtml(formatPrice(refund.amount_cents))} · ${escapeHtml(refundStatusLabel(refund.status))}</strong>
+          <small>${escapeHtml(refund.reason)} · ${new Date(refund.created_at).toLocaleString("zh-CN")}</small>
+        </div>
+      `).join("");
+    }
+
+    function refundStatusLabel(status) {
+      return ({ pending: "待审核", approved: "已批准", rejected: "已拒绝", completed: "已完成退款" })[status] || status;
     }
 
     function chooseReceipt(orderId) {
@@ -2357,7 +2431,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       $("purchaseNote").className = "auth-note";
       $("purchaseNote").textContent = "提交后订单将处于“待付款”，人工核验前不会开通会员。";
       try {
-        await Promise.all([loadPlansAndOrders(), loadMyOrders(), loadMembership()]);
+        await Promise.all([loadPlansAndOrders(), loadMyOrders(), loadMyRefunds(), loadMembership()]);
       } catch (error) {
         $("purchaseNote").className = "auth-note error";
         $("purchaseNote").textContent = error.message;
@@ -2408,11 +2482,61 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("adminNote").textContent = "当前账号没有管理员权限。";
       }
       $("adminModal").classList.add("show");
-      await loadAdminOrders();
+      await Promise.all([loadAdminOrders(), loadAdminRefunds()]);
     }
 
     function closeAdminOrders() {
       $("adminModal").classList.remove("show");
+    }
+
+    async function loadAdminRefunds() {
+      if (!isAdmin) return;
+      const { data, error } = await cloud.rpc("admin_list_refunds");
+      if (error) {
+        $("adminRefundList").innerHTML = `<div class="empty-state">退款读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      $("adminRefundList").innerHTML = data.length ? `
+        <h3>退款申请</h3>
+        ${data.map((refund) => `
+          <article class="admin-order">
+            <div class="admin-order-head">
+              <div>
+                <h3>${escapeHtml(refund.order_no)} · ${escapeHtml(formatPrice(refund.amount_cents))}</h3>
+                <p>${escapeHtml(refund.user_email)}<br>${escapeHtml(refund.reason)}</p>
+              </div>
+              <span class="order-status ${refund.status === "completed" ? "active" : refund.status === "rejected" ? "cancelled" : ""}">${refundStatusLabel(refund.status)}</span>
+            </div>
+            ${["pending", "approved"].includes(refund.status) ? `
+              <div class="admin-actions">
+                ${refund.status === "pending" ? `<button class="secondary" type="button" data-refund-action="approved" data-refund-id="${refund.id}">批准退款</button><button class="secondary" type="button" data-refund-action="rejected" data-refund-id="${refund.id}">拒绝退款</button>` : ""}
+                ${refund.status === "approved" ? `<button class="primary" type="button" data-refund-action="completed" data-refund-id="${refund.id}">确认已退款</button>` : ""}
+              </div>
+            ` : ""}
+          </article>
+        `).join("")}
+      ` : '<div class="empty-state">暂无退款申请。</div>';
+      document.querySelectorAll("[data-refund-action]").forEach((button) =>
+        button.addEventListener("click", () => reviewRefund(button.dataset.refundId, button.dataset.refundAction))
+      );
+    }
+
+    async function reviewRefund(refundId, status) {
+      const note = window.prompt("退款处理备注（可选）", "");
+      if (note === null) return;
+      const { error } = await cloud.rpc("admin_review_refund", {
+        target_refund_id: refundId,
+        target_status: status,
+        admin_note: note
+      });
+      if (error) {
+        $("adminNote").className = "auth-note error";
+        $("adminNote").textContent = `退款处理失败：${error.message}`;
+        return;
+      }
+      $("adminNote").className = "auth-note";
+      $("adminNote").textContent = `退款已更新为“${refundStatusLabel(status)}”。`;
+      await loadAdminRefunds();
     }
 
     async function loadAdminOrders() {

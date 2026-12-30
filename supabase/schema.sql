@@ -627,3 +627,194 @@ end;
 $$;
 
 grant execute on function public.admin_get_order_receipt(uuid) to authenticated;
+
+alter table public.orders
+  add column if not exists expires_at timestamptz;
+
+create or replace function public.set_order_expiry()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if new.expires_at is null then
+    new.expires_at := coalesce(new.created_at, now()) + interval '24 hours';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists set_orders_expiry on public.orders;
+create trigger set_orders_expiry
+before insert on public.orders
+for each row execute procedure public.set_order_expiry();
+
+create table if not exists public.refunds (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders(id),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  amount_cents integer not null check (amount_cents > 0),
+  reason text not null check (length(reason) between 5 and 500),
+  status text not null default 'pending'
+    check (status in ('pending', 'approved', 'rejected', 'completed')),
+  admin_note text,
+  reviewed_by uuid references auth.users(id),
+  created_at timestamptz not null default now(),
+  reviewed_at timestamptz,
+  completed_at timestamptz
+);
+
+create unique index if not exists refunds_one_open_per_order_idx
+  on public.refunds(order_id)
+  where status in ('pending', 'approved');
+
+alter table public.refunds enable row level security;
+
+drop policy if exists "Users can read own refunds" on public.refunds;
+create policy "Users can read own refunds"
+  on public.refunds for select to authenticated
+  using (user_id = auth.uid());
+
+drop policy if exists "Users can request own refunds" on public.refunds;
+create policy "Users can request own refunds"
+  on public.refunds for insert to authenticated
+  with check (
+    user_id = auth.uid()
+    and exists (
+      select 1 from public.orders
+      where orders.id = order_id
+        and orders.user_id = auth.uid()
+        and orders.status = 'completed'
+        and orders.created_at >= now() - interval '7 days'
+        and orders.amount_cents = amount_cents
+    )
+  );
+
+grant select, insert on public.refunds to authenticated;
+
+create or replace function public.cancel_pending_order(target_order_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update public.orders
+  set status = 'cancelled', updated_at = now(), note = '用户主动取消'
+  where id = target_order_id
+    and user_id = auth.uid()
+    and status in ('pending', 'paid');
+
+  if not found then
+    raise exception 'order cannot be cancelled';
+  end if;
+end;
+$$;
+
+grant execute on function public.cancel_pending_order(uuid) to authenticated;
+
+create or replace function public.expire_pending_orders()
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  expired_count integer;
+begin
+  update public.orders
+  set status = 'expired',
+      updated_at = now(),
+      note = '超过24小时未完成付款'
+  where status in ('pending', 'paid')
+    and expires_at is not null
+    and expires_at <= now();
+  get diagnostics expired_count = row_count;
+  return expired_count;
+end;
+$$;
+
+revoke all on function public.expire_pending_orders() from public;
+revoke all on function public.expire_pending_orders() from authenticated;
+grant execute on function public.expire_pending_orders() to service_role;
+
+create or replace function public.admin_list_refunds()
+returns table (
+  id uuid,
+  order_id uuid,
+  order_no text,
+  user_email text,
+  amount_cents integer,
+  reason text,
+  status text,
+  admin_note text,
+  created_at timestamptz,
+  reviewed_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+  return query
+  select refunds.id, refunds.order_id, orders.order_no, profiles.username,
+         refunds.amount_cents, refunds.reason, refunds.status, refunds.admin_note,
+         refunds.created_at, refunds.reviewed_at
+  from public.refunds
+  join public.orders on orders.id = refunds.order_id
+  join public.profiles on profiles.id = refunds.user_id
+  order by refunds.created_at desc
+  limit 200;
+end;
+$$;
+
+grant execute on function public.admin_list_refunds() to authenticated;
+
+create or replace function public.admin_review_refund(
+  target_refund_id uuid,
+  target_status text,
+  admin_note text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  target public.refunds%rowtype;
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+  if target_status not in ('approved', 'rejected', 'completed') then
+    raise exception 'invalid refund status';
+  end if;
+
+  select * into target from public.refunds
+  where id = target_refund_id
+  for update;
+  if target.id is null then
+    raise exception 'refund not found';
+  end if;
+
+  update public.refunds
+  set status = target_status,
+      admin_note = coalesce(admin_note, refunds.admin_note),
+      reviewed_by = auth.uid(),
+      reviewed_at = now(),
+      completed_at = case when target_status = 'completed' then now() else completed_at end
+  where id = target.id;
+
+  if target_status = 'completed' then
+    update public.memberships
+    set status = 'cancelled', updated_at = now()
+    where order_id = target.order_id and status = 'active';
+  end if;
+end;
+$$;
+
+grant execute on function public.admin_review_refund(uuid, text, text) to authenticated;
