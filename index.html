@@ -708,6 +708,8 @@
     .admin-order p { margin: 5px 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
     .admin-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
     .admin-actions button { min-height: 36px; padding: 0 12px; }
+    .audit-list { display: grid; gap: 7px; margin-top: 11px; padding-top: 11px; border-top: 1px dashed #d5dfc8; }
+    .audit-item { padding: 8px 10px; color: var(--muted); font-size: 11px; line-height: 1.45; background: #f7f9f2; border-radius: 9px; }
 
     @media (max-width: 980px) {
       .hero { grid-template-columns: 1fr 1fr; }
@@ -2209,21 +2211,12 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     async function loadMembership() {
       currentMembership = null;
       if (!activeUser) return;
-      const { data, error } = await cloud.from("memberships")
-        .select("status,expires_at,plan_id")
-        .eq("user_id", activeUser.id)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      const { data, error } = await cloud.rpc("current_membership", { target_user_id: activeUser.id });
       if (error) {
         console.warn("读取会员状态失败", error.message);
         return;
       }
-      currentMembership = data;
-      if (currentMembership?.status === "active" && currentMembership.expires_at &&
-          new Date(currentMembership.expires_at).getTime() <= Date.now()) {
-        currentMembership.status = "expired";
-      }
+      currentMembership = Array.isArray(data) ? data[0] || null : data;
       updateMembershipStatus();
     }
 
@@ -2399,7 +2392,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           <div class="admin-actions">
             ${order.status === "pending" ? `<button class="secondary" type="button" data-admin-action="paid" data-order-id="${order.id}">确认已付款</button>` : ""}
             ${["pending", "paid"].includes(order.status) ? `<button class="primary" type="button" data-admin-action="activate" data-order-id="${order.id}">开通会员</button>` : ""}
+            ${["pending", "paid"].includes(order.status) ? `<button class="secondary" type="button" data-admin-action="cancel" data-order-id="${order.id}">取消订单</button>` : ""}
+            <button class="secondary" type="button" data-admin-action="audit" data-order-id="${order.id}">查看操作记录</button>
           </div>
+          <div class="audit-list" id="audit-${order.id}" hidden></div>
         </article>
       `).join("") : '<div class="empty-state">暂无订单。</div>';
       document.querySelectorAll("[data-admin-action]").forEach((button) =>
@@ -2408,9 +2404,13 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     }
 
     async function changeAdminOrder(orderId, action) {
+      if (action === "audit") {
+        await loadOrderAudit(orderId);
+        return;
+      }
       const note = window.prompt(action === "activate" ? "开通备注（可选）" : "付款核验备注（可选）", "人工核验完成");
       if (note === null) return;
-      const rpc = action === "activate" ? "admin_activate_order" : "admin_mark_order_paid";
+      const rpc = action === "activate" ? "admin_activate_order" : action === "cancel" ? "admin_cancel_order" : "admin_mark_order_paid";
       const { error } = await cloud.rpc(rpc, {
         target_order_id: orderId,
         admin_note: note
@@ -2423,6 +2423,22 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       $("adminNote").className = "auth-note";
       $("adminNote").textContent = action === "activate" ? "会员已开通。" : "订单已标记为已付款。";
       await loadAdminOrders();
+    }
+
+    async function loadOrderAudit(orderId) {
+      const container = document.getElementById(`audit-${orderId}`);
+      container.hidden = !container.hidden;
+      if (container.hidden || container.dataset.loaded === "true") return;
+      const { data, error } = await cloud.rpc("admin_list_order_audit", { target_order_id: orderId });
+      if (error) {
+        container.innerHTML = `<div class="audit-item">读取失败：${escapeHtml(error.message)}</div>`;
+      } else {
+        container.innerHTML = data.length ? data.map((item) => `
+          <div class="audit-item">${escapeHtml(item.action)} · ${escapeHtml(item.admin_email)} · ${new Date(item.created_at).toLocaleString("zh-CN")}<br>${escapeHtml(item.note || "无备注")}</div>
+        `).join("") : '<div class="audit-item">暂无操作记录。</div>';
+        container.dataset.loaded = "true";
+      }
+      container.hidden = false;
     }
 
     async function initializeCloudSession() {
@@ -2619,6 +2635,12 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     });
 
     setInterval(checkRestReminder, 30000);
+    setInterval(() => {
+      if (activeUser) loadMembership();
+    }, 120000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && activeUser) loadMembership();
+    });
     initializeCloudSession();
   </script>
 </body>

@@ -166,6 +166,9 @@ create table if not exists public.memberships (
 
 create index if not exists orders_user_created_idx on public.orders(user_id, created_at desc);
 create index if not exists memberships_user_created_idx on public.memberships(user_id, created_at desc);
+create unique index if not exists orders_one_pending_per_user_plan_idx
+  on public.orders(user_id, plan_id)
+  where status in ('pending', 'paid');
 
 alter table public.plans enable row level security;
 alter table public.orders enable row level security;
@@ -402,3 +405,123 @@ end;
 $$;
 
 grant execute on function public.admin_activate_order(uuid, text) to authenticated;
+
+create or replace function public.admin_cancel_order(target_order_id uuid, admin_note text default null)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_status text;
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+
+  select status into current_status
+  from public.orders
+  where id = target_order_id
+  for update;
+
+  if current_status is null then
+    raise exception 'order not found';
+  end if;
+  if current_status in ('completed', 'cancelled') then
+    raise exception 'order cannot be cancelled';
+  end if;
+
+  update public.orders
+  set status = 'cancelled',
+      note = coalesce(admin_note, note),
+      updated_at = now()
+  where id = target_order_id;
+
+  insert into public.order_audit(order_id, admin_id, action, note)
+  values (target_order_id, auth.uid(), 'cancel', admin_note);
+end;
+$$;
+
+grant execute on function public.admin_cancel_order(uuid, text) to authenticated;
+
+create or replace function public.admin_list_order_audit(target_order_id uuid)
+returns table (
+  id bigint,
+  admin_email text,
+  action text,
+  note text,
+  created_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+
+  return query
+  select audit.id, profiles.username, audit.action, audit.note, audit.created_at
+  from public.order_audit audit
+  join public.profiles profiles on profiles.id = audit.admin_id
+  where audit.order_id = target_order_id
+  order by audit.created_at desc;
+end;
+$$;
+
+grant execute on function public.admin_list_order_audit(uuid) to authenticated;
+
+create or replace function public.expire_memberships()
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  expired_count integer;
+begin
+  update public.memberships
+  set status = 'expired', updated_at = now()
+  where status = 'active'
+    and expires_at is not null
+    and expires_at <= now();
+
+  get diagnostics expired_count = row_count;
+  return expired_count;
+end;
+$$;
+
+revoke all on function public.expire_memberships() from public;
+revoke all on function public.expire_memberships() from authenticated;
+grant execute on function public.expire_memberships() to service_role;
+
+create or replace function public.current_membership(target_user_id uuid default auth.uid())
+returns table (
+  status text,
+  plan_id text,
+  expires_at timestamptz
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if target_user_id is null or target_user_id <> auth.uid() then
+    raise exception 'cannot read another user membership';
+  end if;
+
+  return query
+  select memberships.status, memberships.plan_id, memberships.expires_at
+  from public.memberships
+  where memberships.user_id = target_user_id
+    and memberships.status = 'active'
+    and (memberships.expires_at is null or memberships.expires_at > now())
+  order by memberships.created_at desc
+  limit 1;
+end;
+$$;
+
+grant execute on function public.current_membership(uuid) to authenticated;
