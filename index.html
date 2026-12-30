@@ -705,6 +705,12 @@
     .refund-row { padding: 12px; background: #fff8dc; border: 1px solid #dec773; border-radius: 11px; }
     .refund-row strong { display: block; font-size: 13px; }
     .refund-row small { color: #75683f; line-height: 1.5; }
+    .account-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 14px; }
+    .account-tools button { min-height: 41px; padding: 7px 10px; color: var(--forest-dark); font-size: 12px; font-weight: 900; background: #f4f8eb; border: 1px solid #c9d7ba; border-radius: 11px; cursor: pointer; }
+    .legal-copy { color: var(--muted); font-size: 13px; line-height: 1.85; }
+    .legal-copy h3 { margin: 18px 0 6px; color: var(--ink); font-size: 15px; }
+    .legal-copy p { margin: 6px 0; }
+    .danger-button { color: #a34032 !important; background: #fff0eb !important; border-color: #eab7aa !important; }
     .checkout-note { padding: 12px 14px; color: #65531f; font-size: 12px; line-height: 1.6; background: #fff5cf; border-radius: 12px; }
     .purchase-action { width: 100%; margin-top: 13px; }
     .admin-only { display: none; }
@@ -807,6 +813,7 @@
       .learning-tools { grid-template-columns: 1fr; }
       .stats-grid { grid-template-columns: 1fr; }
       .plan-list { grid-template-columns: 1fr; }
+      .account-tools { grid-template-columns: 1fr; }
       .workflow-section { padding: 24px 14px 18px; }
       .ribbon-title { font-size: 18px; }
       .workflow-grid { gap: 12px; }
@@ -1024,7 +1031,11 @@
         <button class="learning-tool" id="restButton" type="button">休息提醒<small>设置连续学习时长，到点友好提醒。</small></button>
       </div>
       <p class="format-note">正式账号的进度、错题和学习记录会加密传输并同步到 Supabase 云端；游客账号的数据仅保存在当前浏览器。</p>
-      <div class="modal-actions"><button class="primary" id="closeHelpButton" type="button">我准备好啦</button></div>
+      <div class="modal-actions">
+        <button class="secondary" id="privacyButton" type="button">隐私政策</button>
+        <button class="secondary" id="termsButton" type="button">服务协议</button>
+        <button class="primary" id="closeHelpButton" type="button">我准备好啦</button>
+      </div>
     </div>
   </div>
 
@@ -1044,6 +1055,7 @@
           <label class="field" id="parentCodeField" hidden>家长邮箱（可选）<input id="authParentEmail" type="email" autocomplete="off" placeholder="绑定后家长可查看学习记录"></label>
           <button class="primary" id="authSubmit" type="submit">登录</button>
         </form>
+        <button class="text-button" id="forgotPasswordButton" type="button">忘记密码？发送重置邮件</button>
         <div class="auth-note" id="authNote">账号、进度和学习记录仅保存在当前浏览器。</div>
       </div>
       <div id="accountProfile" hidden>
@@ -1053,6 +1065,12 @@
         </div>
         <span class="membership-pill" id="membershipStatus">免费账号 · 尚未开通会员</span>
         <button class="primary purchase-action" id="profileBuyButton" type="button">购买会员套餐</button>
+        <div class="account-tools">
+          <button id="changeNameButton" type="button">修改昵称</button>
+          <button id="changePasswordButton" type="button">修改密码</button>
+          <button id="exportDataButton" type="button">导出我的数据</button>
+          <button class="danger-button" id="deleteDataButton" type="button">申请删除账户数据</button>
+        </div>
       </div>
       <div class="modal-actions"><button class="secondary" id="closeAccountButton" type="button">关闭</button></div>
     </div>
@@ -1066,37 +1084,43 @@
         <div class="stat-card"><strong id="recordAccuracy">0%</strong><span>正确率</span></div>
         <div class="stat-card"><strong id="recordWrong">0</strong><span>待复习</span></div>
       </div>
-
-      <div class="modal" id="purchaseModal" role="dialog" aria-modal="true" aria-labelledby="purchaseTitle">
-        <div class="modal-card">
-          <h2 id="purchaseTitle">选择会员套餐</h2>
-          <p class="import-intro">选择套餐并提交购买申请。当前为人工核验与开通阶段，提交后订单会保存到云端，不会误判为已付款。</p>
-          <div class="plan-list" id="planList"></div>
-          <div class="checkout-note">
-            <strong>购买流程：</strong>注册/登录 → 选择套餐 → 提交订单 → 联系运营并付款 → 后台核验 → 会员开通。
-          </div>
-
-          <div class="modal" id="adminModal" role="dialog" aria-modal="true" aria-labelledby="adminTitle">
-            <div class="modal-card">
-              <h2 id="adminTitle">订单管理后台</h2>
-              <p class="import-intro">仅管理员可查看并操作。先确认付款，再标记已付款或直接开通会员；所有操作都会写入审计记录。</p>
-              <div class="auth-note" id="adminNote">正在读取订单……</div>
-              <div class="admin-order-list" id="adminOrderList"></div>
-              <div class="admin-order-list" id="adminRefundList"></div>
-              <div class="modal-actions"><button class="primary" id="closeAdminButton" type="button">关闭</button></div>
-            </div>
-          </div>
-          <div class="order-list" id="orderList"></div>
-          <div class="refund-list" id="myRefundList"></div>
-          <div class="auth-note" id="purchaseNote">付款前请先提交订单并保留订单号。</div>
-          <div class="modal-actions">
-            <button class="secondary" id="closePurchaseButton" type="button">关闭</button>
-            <button class="primary" id="submitOrderButton" type="button">提交购买申请</button>
-          </div>
-        </div>
-      </div>
       <div class="record-list" id="recordList"></div>
       <div class="modal-actions"><button class="primary" id="closeRecordsButton" type="button">返回</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="purchaseModal" role="dialog" aria-modal="true" aria-labelledby="purchaseTitle">
+    <div class="modal-card">
+      <h2 id="purchaseTitle">选择会员套餐</h2>
+      <p class="import-intro">选择套餐并提交购买申请。当前为人工核验与开通阶段，提交后订单会保存到云端，不会误判为已付款。</p>
+      <div class="plan-list" id="planList"></div>
+      <div class="checkout-note"><strong>购买流程：</strong>注册/登录 → 选择套餐 → 提交订单 → 联系运营并付款 → 后台核验 → 会员开通。</div>
+      <div class="order-list" id="orderList"></div>
+      <div class="refund-list" id="myRefundList"></div>
+      <div class="auth-note" id="purchaseNote">付款前请先提交订单并保留订单号。</div>
+      <div class="modal-actions">
+        <button class="secondary" id="closePurchaseButton" type="button">关闭</button>
+        <button class="primary" id="submitOrderButton" type="button">提交购买申请</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="adminModal" role="dialog" aria-modal="true" aria-labelledby="adminTitle">
+    <div class="modal-card">
+      <h2 id="adminTitle">订单管理后台</h2>
+      <p class="import-intro">仅管理员可查看并操作。所有付款确认、开通、取消和退款操作都会写入审计记录。</p>
+      <div class="auth-note" id="adminNote">正在读取订单……</div>
+      <div class="admin-order-list" id="adminOrderList"></div>
+      <div class="admin-order-list" id="adminRefundList"></div>
+      <div class="modal-actions"><button class="primary" id="closeAdminButton" type="button">关闭</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="legalModal" role="dialog" aria-modal="true" aria-labelledby="legalTitle">
+    <div class="modal-card">
+      <h2 id="legalTitle"></h2>
+      <div class="legal-copy" id="legalContent"></div>
+      <div class="modal-actions"><button class="primary" id="closeLegalButton" type="button">我已了解</button></div>
     </div>
   </div>
 
@@ -2205,6 +2229,127 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       showHome();
     }
 
+    async function changeDisplayName() {
+      if (!activeUser) return;
+      const name = window.prompt("输入新昵称（2–24 个字符）", learningProfile.name);
+      if (name === null) return;
+      const trimmed = name.trim();
+      if (trimmed.length < 2 || trimmed.length > 24) {
+        window.alert("昵称需为 2–24 个字符。");
+        return;
+      }
+      learningProfile.name = trimmed;
+      await saveLearningProfile();
+      updateAccountUI();
+    }
+
+    async function requestPasswordReset() {
+      const email = $("authUsername").value.trim().toLowerCase();
+      if (!email || !$("authUsername").checkValidity()) {
+        showAuthError("请先输入注册邮箱，再发送密码重置邮件。");
+        $("authUsername").focus();
+        return;
+      }
+      const { error } = await cloud.auth.resetPasswordForEmail(email, {
+        redirectTo: `${location.origin}${location.pathname}?password-reset=1`
+      });
+      if (error) {
+        showAuthError(`发送失败：${error.message}`);
+        return;
+      }
+      $("authNote").className = "auth-note";
+      $("authNote").textContent = "重置邮件已发送，请检查收件箱和垃圾邮件文件夹。";
+    }
+
+    async function completePasswordReset() {
+      if (!activeUser || !new URLSearchParams(location.search).has("password-reset")) return;
+      const password = window.prompt("请输入新密码（至少 6 位）");
+      if (!password) return;
+      if (password.length < 6) {
+        window.alert("新密码至少需要 6 位。");
+        return;
+      }
+      const { error } = await cloud.auth.updateUser({ password });
+      if (error) {
+        window.alert(`密码修改失败：${error.message}`);
+        return;
+      }
+      history.replaceState(null, "", location.pathname);
+      window.alert("密码已修改。");
+    }
+
+    async function changePassword() {
+      if (!activeUser) return;
+      const password = window.prompt("输入新密码（至少 6 位）");
+      if (password === null) return;
+      if (password.length < 6) {
+        window.alert("新密码至少需要 6 位。");
+        return;
+      }
+      const { error } = await cloud.auth.updateUser({ password });
+      if (error) {
+        window.alert(`密码修改失败：${error.message}`);
+        return;
+      }
+      window.alert("密码已修改。");
+    }
+
+    async function exportAccountData() {
+      if (!activeUser) return;
+      const [{ data: profile }, { data: orders }, { data: refunds }] = await Promise.all([
+        cloud.from("profiles").select("username,role,state,created_at,updated_at").eq("id", activeUser.id).single(),
+        cloud.from("orders").select("order_no,plan_id,amount_cents,currency,status,created_at,completed_at").eq("user_id", activeUser.id),
+        cloud.from("refunds").select("order_id,amount_cents,reason,status,created_at,reviewed_at,completed_at").eq("user_id", activeUser.id)
+      ]);
+      const payload = {
+        exported_at: new Date().toISOString(),
+        account: { email: activeUser.email, id: activeUser.id },
+        profile: profile || null,
+        orders: orders || [],
+        refunds: refunds || []
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `森林英语探险记-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function requestDeleteData() {
+      if (!activeUser) return;
+      if (!window.confirm("将清空学习进度、错题和学习记录，并请求冻结账号。订单与交易记录会因合规要求保留。确定继续吗？")) return;
+      const { error } = await cloud.rpc("request_account_deletion");
+      if (error) {
+        window.alert(`申请失败：${error.message}`);
+        return;
+      }
+      await cloud.auth.signOut();
+      window.alert("账户数据删除请求已提交。账号已退出登录。");
+      location.reload();
+    }
+
+    function openLegal(type) {
+      closeHelp();
+      const privacy = type === "privacy";
+      $("legalTitle").textContent = privacy ? "隐私政策" : "用户服务协议";
+      $("legalContent").innerHTML = privacy ? `
+        <h3>我们收集的信息</h3><p>正式账号会处理邮箱、账号类型、学习进度、错题、答题记录、休息设置、订单和付款凭证；游客数据仅保存在当前浏览器。</p>
+        <h3>信息用途</h3><p>用于账号登录、跨设备同步、家长查看关联儿童进度、订单核验、会员开通、售后与安全审计。</p>
+        <h3>家长与儿童</h3><p>儿童账号需由家长或监护人协助注册、绑定和使用。家长仅能查看主动关联的儿童学习数据。</p>
+        <h3>存储与共享</h3><p>数据由 Supabase 提供云存储与访问控制。我们不会出售个人数据；付款凭证为私有文件，仅本人及管理员可读取。</p>
+        <h3>用户权利</h3><p>你可在账号面板导出数据或申请删除学习数据。法律要求保留的订单与交易记录不会立即删除。</p>
+      ` : `
+        <h3>服务内容</h3><p>本网站提供英语单词闯关、资料分类、学习记录、家长管理及会员服务。</p>
+        <h3>账号与安全</h3><p>请妥善保管账号，不得冒用、批量注册、攻击服务或提交违法内容。发现异常可联系管理员。</p>
+        <h3>购买与会员</h3><p>当前为人工核验模式。提交订单、上传凭证不代表付款成功；仅管理员核验并开通后会员生效。</p>
+        <h3>退款</h3><p>已开通订单可在 7 天内申请退款。管理员审核后执行；线下收款完成前无法自动发起资金打款。</p>
+        <h3>儿童使用</h3><p>儿童应在监护人知情和监督下使用。家长账号只能查看已明确关联的儿童账号。</p>
+      `;
+      $("legalModal").classList.add("show");
+    }
+
     function updateMembershipStatus() {
       if (currentMembership?.status === "active") {
         const end = currentMembership.expires_at
@@ -2646,6 +2791,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         await loadMembership();
         renderCategories();
       }
+      await completePasswordReset();
     }
 
     async function openRecords(parent = false) {
@@ -2738,6 +2884,14 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("accountButton").addEventListener("click", openAccount);
     $("buyButton").addEventListener("click", openPurchase);
     $("profileBuyButton").addEventListener("click", openPurchase);
+    $("changeNameButton").addEventListener("click", changeDisplayName);
+    $("changePasswordButton").addEventListener("click", changePassword);
+    $("exportDataButton").addEventListener("click", exportAccountData);
+    $("deleteDataButton").addEventListener("click", requestDeleteData);
+    $("forgotPasswordButton").addEventListener("click", requestPasswordReset);
+    $("privacyButton").addEventListener("click", () => openLegal("privacy"));
+    $("termsButton").addEventListener("click", () => openLegal("terms"));
+    $("closeLegalButton").addEventListener("click", () => $("legalModal").classList.remove("show"));
     $("closeAccountButton").addEventListener("click", closeAccount);
     $("logoutButton").addEventListener("click", logoutAccount);
     $("authForm").addEventListener("submit", submitAccount);
@@ -2767,6 +2921,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     });
     $("adminModal").addEventListener("click", (event) => {
       if (event.target === $("adminModal")) closeAdminOrders();
+    });
+    $("legalModal").addEventListener("click", (event) => {
+      if (event.target === $("legalModal")) $("legalModal").classList.remove("show");
     });
     $("helpModal").addEventListener("click", (event) => {
       if (event.target === $("helpModal")) closeHelp();
@@ -2821,6 +2978,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("restModal").classList.remove("show");
         closePurchase();
         closeAdminOrders();
+        $("legalModal").classList.remove("show");
       }
       if ($("gameScreen").classList.contains("active") && !state.solved && ["1", "2", "3", "4"].includes(event.key)) {
         document.querySelectorAll(".answer-button")[Number(event.key) - 1]?.click();

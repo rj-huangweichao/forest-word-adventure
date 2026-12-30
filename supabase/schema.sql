@@ -818,3 +818,40 @@ end;
 $$;
 
 grant execute on function public.admin_review_refund(uuid, text, text) to authenticated;
+
+alter table public.profiles
+  add column if not exists deletion_requested_at timestamptz;
+
+create or replace function public.request_account_deletion()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'not authenticated';
+  end if;
+
+  update public.profiles
+  set state = jsonb_set(
+        jsonb_set(
+          jsonb_set(
+            coalesce(state, '{}'::jsonb),
+            '{completed}', '[]'::jsonb
+          ),
+          '{wrongWords}', '[]'::jsonb
+        ),
+        '{records}', '[]'::jsonb
+      ),
+      deletion_requested_at = now(),
+      updated_at = now()
+  where id = auth.uid();
+
+  update public.profiles
+  set parent_id = null, updated_at = now()
+  where parent_id = auth.uid();
+end;
+$$;
+
+grant execute on function public.request_account_deletion() to authenticated;
