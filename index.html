@@ -788,6 +788,13 @@
     .event-card p { margin: 5px 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
     .event-actions { display: flex; gap: 8px; margin-top: 8px; }
     .event-form { display: grid; gap: 11px; margin-top: 14px; }
+    .report-summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin: 14px 0; }
+    .report-card { padding: 14px 10px; text-align: center; background: #f3f8e9; border: 1px solid #cbd9ba; border-radius: 12px; }
+    .report-card strong { display: block; color: var(--forest-dark); font-size: 22px; }
+    .report-card span { color: var(--muted); font-size: 11px; }
+    .report-section { margin-top: 14px; padding: 13px; background: #fff; border: 1px solid #dbe3d1; border-radius: 12px; }
+    .report-section h3 { margin: 0 0 9px; font-size: 14px; }
+    .report-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
     .reward-balance { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; color: #755515; font-size: 12px; font-weight: 900; background: #fff2b8; border-radius: 999px; }
     .difficulty-control { display: flex; align-items: center; gap: 8px; margin: 13px 0; padding: 11px 13px; background: #f2f7e8; border: 1px solid #c8d7b7; border-radius: 12px; }
     .difficulty-control strong { margin-right: auto; font-size: 12px; }
@@ -1146,6 +1153,7 @@
         <button class="learning-tool" id="tasksButton" type="button">家庭任务<small>查看任务，完成学习并领取星星奖励。</small></button>
         <button class="learning-tool" id="rewardsButton" type="button">奖励商城<small>使用星星兑换家长设置的奖励。</small></button>
         <button class="learning-tool" id="calendarButton" type="button">家庭日历<small>查看学习、复习和奖励安排。</small></button>
+        <button class="learning-tool" id="reportButton" type="button">学习报告<small>生成周/月报告并导出。</small></button>
         <button class="learning-tool" id="restButton" type="button">休息提醒<small>设置连续学习时长，到点友好提醒。</small></button>
       </div>
       <p class="format-note">正式账号的进度、错题和学习记录会加密传输并同步到 Supabase 云端；游客账号的数据仅保存在当前浏览器。</p>
@@ -1320,6 +1328,20 @@
                 </form>
                 <div class="event-list" id="eventList"></div>
                 <div class="modal-actions"><button class="primary" id="closeCalendarButton" type="button">关闭</button></div>
+              </div>
+
+              <div class="modal" id="reportModal" role="dialog" aria-modal="true" aria-labelledby="reportTitle">
+                <div class="modal-card">
+                  <h2 id="reportTitle">学习报告</h2>
+                  <div class="report-toolbar">
+                    <select id="reportDays" aria-label="报告周期"><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="90">近 90 天</option></select>
+                    <select id="reportChild" hidden aria-label="报告对象"></select>
+                    <button class="secondary" id="exportReportCsv" type="button">导出 CSV</button>
+                    <button class="secondary" id="exportReportJson" type="button">导出 JSON</button>
+                  </div>
+                  <div id="reportContent"></div>
+                  <div class="modal-actions"><button class="primary" id="closeReportButton" type="button">关闭</button></div>
+                </div>
               </div>
             </div>
           </div>
@@ -2790,6 +2812,132 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       await Promise.all([loadEventChildren(), loadFamilyEvents()]);
     }
 
+    let latestReport = null;
+
+    async function openReport() {
+      closeHelp();
+      $("reportModal").classList.add("show");
+      $("reportChild").hidden = learningProfile.role !== "parent";
+      if (learningProfile.role === "parent") {
+        const { data } = await cloud.rpc("list_linked_children");
+        $("reportChild").innerHTML = '<option value="">我的报告</option>' + (data || []).map((child) =>
+          `<option value="${escapeHtml(child.id)}">${escapeHtml(child.display_name)}</option>`
+        ).join("");
+        if (data?.length) $("reportChild").value = data[0].id;
+      }
+      await loadReport();
+    }
+
+    async function loadReport() {
+      if (!activeUser) {
+        latestReport = {
+          learner: { name: learningProfile.name, daily_goal: 10, difficulty: state.difficulty, reward_points: 0 },
+          period_days: Number($("reportDays").value),
+          analytics: {
+            total: learningProfile.records.length,
+            correct: learningProfile.records.filter((record) => record.correct).length,
+            categories: []
+          },
+          review: learningProfile.records.filter((record) => record.review).length,
+          tasks: { completed: 0, submitted: 0, active: 0 },
+          achievements: [],
+          redemptions: { pending: 0, fulfilled: 0, points_spent: 0 }
+        };
+        renderReport();
+        return;
+      }
+      const { data, error } = await cloud.rpc("generate_learning_report", {
+        report_days: Number($("reportDays").value),
+        target_child_id: $("reportChild").value || null
+      });
+      if (error) {
+        $("reportContent").innerHTML = `<div class="empty-state">生成失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      latestReport = data;
+      renderReport();
+    }
+
+    function renderReport() {
+      const report = latestReport;
+      if (!report) return;
+      const total = Number(report.analytics?.total || 0);
+      const correct = Number(report.analytics?.correct || 0);
+      const accuracy = total ? Math.round(correct / total * 100) : 0;
+      const difficultyName = ({ beginner: "新手", standard: "标准", advanced: "进阶" })[report.learner?.difficulty] || "标准";
+      const categories = report.analytics?.categories || [];
+      $("reportContent").innerHTML = `
+        <div class="report-summary">
+          <div class="report-card"><strong>${total}</strong><span>答题次数</span></div>
+          <div class="report-card"><strong>${accuracy}%</strong><span>正确率</span></div>
+          <div class="report-card"><strong>${report.study?.streak_days || 0}</strong><span>连续学习天</span></div>
+          <div class="report-card"><strong>${report.review || 0}</strong><span>复习次数</span></div>
+          <div class="report-card"><strong>${report.tasks?.completed || 0}</strong><span>完成任务</span></div>
+          <div class="report-card"><strong>${report.achievements?.length || 0}</strong><span>新成就</span></div>
+        </div>
+        <section class="report-section">
+          <h3>${escapeHtml(report.learner?.name || "学习者")} · ${escapeHtml(difficultyName)}难度</h3>
+          <p>每日目标 ${report.learner?.daily_goal || 10} 题，当前星星 ${report.learner?.reward_points || 0}。</p>
+        </section>
+        <section class="report-section">
+          <h3>主题表现</h3>
+          ${categories.length ? categories.map((category) => `
+            <div class="category-stat ${Number(category.accuracy) < 60 ? "weak-category" : ""}">
+              <strong>${escapeHtml(category.category)}</strong>
+              <div class="category-stat-bar"><i style="width:${Math.min(100, Number(category.accuracy))}%"></i></div>
+              <span>${category.correct}/${category.total} · ${Number(category.accuracy).toFixed(1)}%</span>
+            </div>
+          `).join("") : "<p>本周期暂无主题答题。</p>"}
+        </section>
+        <section class="report-section">
+          <h3>任务与奖励</h3>
+          <p>任务完成 ${report.tasks?.completed || 0} 项，待验收 ${report.tasks?.submitted || 0} 项，进行中 ${report.tasks?.active || 0} 项。</p>
+          <p>奖励兑现 ${report.redemptions?.fulfilled || 0} 项，消耗 ${report.redemptions?.points_spent || 0} 星。</p>
+        </section>
+        <section class="report-section">
+          <h3>近期成就</h3>
+          ${report.achievements?.length ? report.achievements.map((item) =>
+            `<p>${escapeHtml(item.name)} · ${new Date(item.unlocked_at).toLocaleDateString("zh-CN")}</p>`
+          ).join("") : "<p>本周期暂无新成就。</p>"}
+        </section>
+      `;
+    }
+
+    function exportReport(type) {
+      if (!latestReport) return;
+      const date = new Date().toISOString().slice(0, 10);
+      if (type === "json") {
+        const blob = new Blob([JSON.stringify(latestReport, null, 2)], { type: "application/json" });
+        downloadBlob(blob, `学习报告-${date}.json`);
+        return;
+      }
+      const rows = [
+        ["指标", "数值"],
+        ["学习者", latestReport.learner?.name || ""],
+        ["周期天数", latestReport.period_days || 0],
+        ["答题次数", latestReport.analytics?.total || 0],
+        ["答对次数", latestReport.analytics?.correct || 0],
+        ["复习次数", latestReport.review || 0],
+        ["完成任务", latestReport.tasks?.completed || 0],
+        ["新成就", latestReport.achievements?.length || 0],
+        ["兑现奖励", latestReport.redemptions?.fulfilled || 0],
+        ["消耗星星", latestReport.redemptions?.points_spent || 0]
+      ];
+      const csv = "\uFEFF" + rows.map((row) => row.map((value) =>
+        `"${String(value ?? "").replaceAll("\"", "\"\"")}"`
+      ).join(",")).join("\r\n");
+      downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `学习报告-${date}.csv`);
+    }
+
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
     async function loadEventChildren() {
       if (learningProfile.role !== "parent") return;
       const { data } = await cloud.rpc("list_linked_children");
@@ -3961,6 +4109,12 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("tasksButton").addEventListener("click", openTasks);
     $("rewardsButton").addEventListener("click", openRewards);
     $("calendarButton").addEventListener("click", openCalendar);
+    $("reportButton").addEventListener("click", openReport);
+    $("reportDays").addEventListener("change", loadReport);
+    $("reportChild").addEventListener("change", loadReport);
+    $("exportReportCsv").addEventListener("click", () => exportReport("csv"));
+    $("exportReportJson").addEventListener("click", () => exportReport("json"));
+    $("closeReportButton").addEventListener("click", () => $("reportModal").classList.remove("show"));
     $("eventForm").addEventListener("submit", createFamilyEvent);
     $("closeCalendarButton").addEventListener("click", () => $("calendarModal").classList.remove("show"));
     $("rewardItemForm").addEventListener("submit", createRewardItem);
@@ -4023,6 +4177,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     });
     $("calendarModal").addEventListener("click", (event) => {
       if (event.target === $("calendarModal")) $("calendarModal").classList.remove("show");
+    });
+    $("reportModal").addEventListener("click", (event) => {
+      if (event.target === $("reportModal")) $("reportModal").classList.remove("show");
     });
     $("notificationModal").addEventListener("click", (event) => {
       if (event.target === $("notificationModal")) $("notificationModal").classList.remove("show");
@@ -4090,6 +4247,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("tasksModal").classList.remove("show");
         $("rewardsModal").classList.remove("show");
         $("calendarModal").classList.remove("show");
+        $("reportModal").classList.remove("show");
         $("notificationModal").classList.remove("show");
         $("achievementModal").classList.remove("show");
       }

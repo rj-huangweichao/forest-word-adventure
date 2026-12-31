@@ -2187,3 +2187,83 @@ end;
 $$;
 
 grant execute on function public.delete_family_event(uuid) to authenticated;
+
+create or replace function public.generate_learning_report(
+  report_days integer default 7,
+  target_child_id uuid default null
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  target_id uuid := coalesce(target_child_id, auth.uid());
+  days_limit integer := greatest(1, least(coalesce(report_days, 7), 365));
+  profile_data public.profiles%rowtype;
+  analytics jsonb := public.get_learning_analytics(days_limit, target_id);
+  result jsonb;
+begin
+  select * into profile_data from public.profiles where id = target_id;
+  if profile_data.id is null then
+    raise exception 'learner not found';
+  end if;
+  if target_id <> auth.uid() and profile_data.parent_id <> auth.uid() then
+    raise exception 'not allowed to read this learner';
+  end if;
+
+  select jsonb_build_object(
+    'learner', jsonb_build_object(
+      'name', coalesce(profile_data.state ->> 'name', profile_data.username),
+      'email', profile_data.username,
+      'daily_goal', profile_data.daily_goal,
+      'difficulty', profile_data.difficulty,
+      'reward_points', profile_data.reward_points
+    ),
+    'period_days', days_limit,
+    'generated_at', now(),
+    'analytics', analytics,
+    'study', public.get_learning_summary(),
+    'review', (
+      select count(*)::integer
+      from jsonb_array_elements(coalesce(profile_data.state -> 'records', '[]'::jsonb)) entry
+      where coalesce((entry ->> 'review')::boolean, false)
+        and to_timestamp((entry ->> 'time')::double precision / 1000) >= now() - make_interval(days => days_limit)
+    ),
+    'tasks', (
+      select jsonb_build_object(
+        'completed', count(*) filter (where status = 'completed'),
+        'submitted', count(*) filter (where status = 'submitted'),
+        'active', count(*) filter (where status = 'active')
+      )
+      from public.learning_tasks
+      where child_id = target_id
+        and created_at >= now() - make_interval(days => days_limit)
+    ),
+    'achievements', (
+      select coalesce(jsonb_agg(jsonb_build_object(
+        'name', achievements.name,
+        'unlocked_at', user_achievements.unlocked_at
+      ) order by user_achievements.unlocked_at desc), '[]'::jsonb)
+      from public.user_achievements
+      join public.achievements on achievements.id = user_achievements.achievement_id
+      where user_achievements.user_id = target_id
+        and user_achievements.unlocked_at >= now() - make_interval(days => days_limit)
+    ),
+    'redemptions', (
+      select jsonb_build_object(
+        'pending', count(*) filter (where status = 'pending'),
+        'fulfilled', count(*) filter (where status = 'fulfilled'),
+        'points_spent', coalesce(sum(cost_points) filter (where status in ('pending', 'fulfilled')), 0)
+      )
+      from public.reward_redemptions
+      where child_id = target_id
+        and created_at >= now() - make_interval(days => days_limit)
+    )
+  ) into result;
+  return result;
+end;
+$$;
+
+grant execute on function public.generate_learning_report(integer, uuid) to authenticated;
