@@ -795,6 +795,13 @@
     .report-section { margin-top: 14px; padding: 13px; background: #fff; border: 1px solid #dbe3d1; border-radius: 12px; }
     .report-section h3 { margin: 0 0 9px; font-size: 14px; }
     .report-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .monitor-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; margin: 13px 0; }
+    .monitor-card { padding: 13px 9px; text-align: center; background: #f3f7ea; border: 1px solid #cbd8b8; border-radius: 11px; }
+    .monitor-card strong { display: block; color: var(--forest-dark); font-size: 22px; }
+    .monitor-card span { color: var(--muted); font-size: 10px; }
+    .monitor-list { display: grid; gap: 7px; margin-top: 12px; }
+    .monitor-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 10px; background: #fff; border: 1px solid #dce3d3; border-radius: 10px; font-size: 11px; }
+    .monitor-row.error { color: #9e4939; background: #fff4ef; }
     .reward-balance { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; color: #755515; font-size: 12px; font-weight: 900; background: #fff2b8; border-radius: 999px; }
     .difficulty-control { display: flex; align-items: center; gap: 8px; margin: 13px 0; padding: 11px 13px; background: #f2f7e8; border: 1px solid #c8d7b7; border-radius: 12px; }
     .difficulty-control strong { margin-right: auto; font-size: 12px; }
@@ -1260,6 +1267,12 @@
       <div class="auth-note" id="adminNote">正在读取订单……</div>
       <div class="admin-order-list" id="adminOrderList"></div>
       <div class="admin-order-list" id="adminRefundList"></div>
+      <div id="monitorPanel">
+        <h3>产品与错误监控</h3>
+        <div class="report-toolbar"><select id="monitorDays" aria-label="监控范围"><option value="1">近 1 天</option><option value="7" selected>近 7 天</option><option value="30">近 30 天</option></select></div>
+        <div class="monitor-grid" id="monitorGrid"></div>
+        <div class="monitor-list" id="monitorList"></div>
+      </div>
       <div class="modal-actions"><button class="primary" id="closeAdminButton" type="button">关闭</button></div>
     </div>
   </div>
@@ -1531,6 +1544,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     let currentMembership = null;
     let selectedPlanId = "";
     let isAdmin = false;
+    const analyticsSessionId = sessionStorage.getItem("forest-session-id") ||
+      `${Date.now().toString(36)}-${crypto.randomUUID()}`;
+    sessionStorage.setItem("forest-session-id", analyticsSessionId);
 
     const $ = (id) => document.getElementById(id);
     const state = {
@@ -1556,6 +1572,46 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         return fallback;
       }
     }
+
+    let lastErrorSentAt = 0;
+
+    async function trackEvent(name, properties = {}, level = "info") {
+      const safeProperties = Object.fromEntries(Object.entries(properties).filter(([key]) =>
+        !/password|token|email|word|meaning|receipt|content/i.test(key)
+      ).map(([key, value]) => [key, typeof value === "string" ? value.slice(0, 300) : value]));
+      try {
+        await cloud.rpc("track_event", {
+          client_session_id: analyticsSessionId,
+          event_name: String(name).slice(0, 80),
+          event_level: level,
+          event_properties: {
+            ...safeProperties,
+            page: location.pathname,
+            viewport: `${innerWidth}x${innerHeight}`
+          }
+        });
+      } catch {
+        // Telemetry must never interrupt the learning flow.
+      }
+    }
+
+    window.addEventListener("error", (event) => {
+      if (Date.now() - lastErrorSentAt < 5000) return;
+      lastErrorSentAt = Date.now();
+      trackEvent("client_error", {
+        message: String(event.message || "Unknown error").slice(0, 300),
+        source: String(event.filename || "").replace(location.origin, "").slice(0, 120),
+        line: Number(event.lineno || 0)
+      }, "error");
+    });
+
+    window.addEventListener("unhandledrejection", (event) => {
+      if (Date.now() - lastErrorSentAt < 5000) return;
+      lastErrorSentAt = Date.now();
+      trackEvent("promise_rejection", {
+        reason: String(event.reason?.message || event.reason || "Unknown rejection").slice(0, 300)
+      }, "error");
+    });
 
     function submitWritingAnswer() {
       if (state.solved) return;
@@ -1729,6 +1785,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     }
 
     function startCategory(index, wordIndex = null, review = false) {
+      trackEvent("game_started", { review: Boolean(review), difficulty: state.difficulty });
       state.category = index;
       state.question = wordIndex ?? nextUnfinished(index);
       state.reviewMode = review;
@@ -1973,6 +2030,11 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     }
 
     function recordAttempt(word, correct) {
+      trackEvent(correct ? "answer_correct" : "answer_wrong", {
+        category: categories[state.category]?.id || "unknown",
+        difficulty: state.difficulty,
+        review: state.reviewMode
+      });
       learningProfile.records.unshift({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         word: word.en,
@@ -3720,7 +3782,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("adminNote").textContent = "当前账号没有管理员权限。";
       }
       $("adminModal").classList.add("show");
-      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds()]);
+      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds(), loadAdminMonitoring()]);
     }
 
     function closeAdminOrders() {
@@ -3815,6 +3877,46 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       document.querySelectorAll("[data-admin-action]").forEach((button) =>
         button.addEventListener("click", () => changeAdminOrder(button.dataset.orderId, button.dataset.adminAction))
       );
+    }
+
+    async function loadAdminMonitoring() {
+      if (!isAdmin) return;
+      const { data, error } = await cloud.rpc("admin_analytics", {
+        days_back: Number($("monitorDays").value)
+      });
+      if (error) {
+        $("monitorGrid").innerHTML = `<div class="empty-state">监控读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      const metrics = [
+        ["会话数", data.sessions || 0],
+        ["事件数", data.events || 0],
+        ["警告", data.warnings || 0],
+        ["错误", data.errors || 0]
+      ];
+      $("monitorGrid").innerHTML = metrics.map(([label, value]) =>
+        `<div class="monitor-card"><strong>${Number(value)}</strong><span>${label}</span></div>`
+      ).join("");
+      const rows = [
+        ...(data.recent_errors || []).map((item) => ({
+          label: item.event_name,
+          detail: item.properties?.message || item.properties?.reason || JSON.stringify(item.properties || {}),
+          time: item.created_at,
+          error: true
+        })),
+        ...(data.top_events || []).map((item) => ({
+          label: item.event_name,
+          detail: `${item.count} 次`,
+          time: null,
+          error: false
+        }))
+      ];
+      $("monitorList").innerHTML = rows.length ? rows.map((item) => `
+        <div class="monitor-row ${item.error ? "error" : ""}">
+          <span><strong>${escapeHtml(item.label)}</strong><br>${escapeHtml(String(item.detail).slice(0, 500))}</span>
+          <small>${item.time ? new Date(item.time).toLocaleString("zh-CN") : ""}</small>
+        </div>
+      `).join("") : '<div class="empty-state">暂无监控数据。</div>';
     }
 
     async function changeAdminOrder(orderId, action) {
@@ -4099,6 +4201,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("adminButton").addEventListener("click", openAdminOrders);
     $("adminStatusFilter").addEventListener("change", loadAdminOrders);
     $("exportOrdersButton").addEventListener("click", exportOrders);
+    $("monitorDays").addEventListener("change", loadAdminMonitoring);
     $("restButton").addEventListener("click", openRestSettings);
     $("accountButton").addEventListener("click", openAccount);
     $("buyButton").addEventListener("click", openPurchase);
@@ -4267,6 +4370,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden && activeUser) loadMembership();
     });
+    trackEvent("page_view", { release: "web" });
     initializeCloudSession();
   </script>
 </body>

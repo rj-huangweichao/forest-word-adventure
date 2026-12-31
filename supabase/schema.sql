@@ -2267,3 +2267,132 @@ end;
 $$;
 
 grant execute on function public.generate_learning_report(integer, uuid) to authenticated;
+
+create table if not exists public.analytics_events (
+  id bigint generated always as identity primary key,
+  user_id uuid references auth.users(id) on delete set null,
+  session_id text not null,
+  event_name text not null check (length(event_name) between 1 and 80),
+  level text not null default 'info' check (level in ('info', 'warning', 'error')),
+  properties jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists analytics_events_created_idx
+  on public.analytics_events(created_at desc);
+create index if not exists analytics_events_name_idx
+  on public.analytics_events(event_name, created_at desc);
+
+alter table public.analytics_events enable row level security;
+
+create or replace function public.track_event(
+  client_session_id text,
+  event_name text,
+  event_level text default 'info',
+  event_properties jsonb default '{}'::jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if length(client_session_id) not between 8 and 100 then
+    raise exception 'invalid session id';
+  end if;
+  if event_level not in ('info', 'warning', 'error') then
+    raise exception 'invalid event level';
+  end if;
+  if pg_column_size(event_properties) > 16384 then
+    raise exception 'event properties too large';
+  end if;
+
+  insert into public.analytics_events(
+    user_id, session_id, event_name, level, properties
+  )
+  values (
+    auth.uid(), client_session_id, event_name, event_level,
+    coalesce(event_properties, '{}'::jsonb)
+  );
+end;
+$$;
+
+grant execute on function public.track_event(text, text, text, jsonb) to anon, authenticated;
+
+create or replace function public.admin_analytics(days_back integer default 7)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  range_start timestamptz := now() - make_interval(days => greatest(1, least(coalesce(days_back, 7), 90)));
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+
+  return jsonb_build_object(
+    'sessions', (
+      select count(distinct session_id) from public.analytics_events where created_at >= range_start
+    ),
+    'events', (
+      select count(*) from public.analytics_events where created_at >= range_start
+    ),
+    'errors', (
+      select count(*) from public.analytics_events where created_at >= range_start and level = 'error'
+    ),
+    'warnings', (
+      select count(*) from public.analytics_events where created_at >= range_start and level = 'warning'
+    ),
+    'top_events', (
+      select coalesce(jsonb_agg(jsonb_build_object('event_name', event_name, 'count', count) order by count desc), '[]'::jsonb)
+      from (
+        select event_name, count(*)::integer as count
+        from public.analytics_events
+        where created_at >= range_start
+        group by event_name
+        order by count(*) desc
+        limit 10
+      ) ranked
+    ),
+    'recent_errors', (
+      select coalesce(jsonb_agg(jsonb_build_object(
+        'event_name', event_name,
+        'properties', properties,
+        'created_at', created_at
+      ) order by created_at desc), '[]'::jsonb)
+      from (
+        select event_name, properties, created_at
+        from public.analytics_events
+        where created_at >= range_start and level = 'error'
+        order by created_at desc
+        limit 20
+      ) recent
+    )
+  );
+end;
+$$;
+
+grant execute on function public.admin_analytics(integer) to authenticated;
+
+create or replace function public.purge_old_analytics(retention_days integer default 90)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  removed integer;
+begin
+  delete from public.analytics_events
+  where created_at < now() - make_interval(days => greatest(30, retention_days));
+  get diagnostics removed = row_count;
+  return removed;
+end;
+$$;
+
+revoke all on function public.purge_old_analytics(integer) from public;
+revoke all on function public.purge_old_analytics(integer) from authenticated;
+grant execute on function public.purge_old_analytics(integer) to service_role;
