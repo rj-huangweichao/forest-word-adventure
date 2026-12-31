@@ -2396,3 +2396,121 @@ $$;
 revoke all on function public.purge_old_analytics(integer) from public;
 revoke all on function public.purge_old_analytics(integer) from authenticated;
 grant execute on function public.purge_old_analytics(integer) to service_role;
+
+create table if not exists public.system_incidents (
+  id bigint generated always as identity primary key,
+  component text not null,
+  severity text not null check (severity in ('info', 'warning', 'critical')),
+  message text not null,
+  resolved boolean not null default false,
+  created_at timestamptz not null default now(),
+  resolved_at timestamptz
+);
+
+alter table public.system_incidents enable row level security;
+
+create or replace function public.system_health()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  result jsonb;
+begin
+  select jsonb_build_object(
+    'database', 'ok',
+    'profiles', (select count(*) from public.profiles),
+    'server_time', now(),
+    'open_incidents', (
+      select count(*) from public.system_incidents where resolved = false and severity = 'critical'
+    )
+  ) into result;
+  return result;
+end;
+$$;
+
+grant execute on function public.system_health() to anon, authenticated;
+
+create or replace function public.admin_system_status()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+
+  return jsonb_build_object(
+    'health', public.system_health(),
+    'incidents', (
+      select coalesce(jsonb_agg(jsonb_build_object(
+        'id', id,
+        'component', component,
+        'severity', severity,
+        'message', message,
+        'resolved', resolved,
+        'created_at', created_at,
+        'resolved_at', resolved_at
+      ) order by created_at desc), '[]'::jsonb)
+      from (
+        select * from public.system_incidents order by created_at desc limit 30
+      ) recent
+    ),
+    'pending_orders', (
+      select count(*) from public.orders where status in ('pending', 'paid')
+    ),
+    'unresolved_refunds', (
+      select count(*) from public.refunds where status in ('pending', 'approved')
+    )
+  );
+end;
+$$;
+
+grant execute on function public.admin_system_status() to authenticated;
+
+create or replace function public.admin_create_incident(
+  component_name text,
+  incident_severity text,
+  incident_message text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+  if incident_severity not in ('info', 'warning', 'critical') then
+    raise exception 'invalid severity';
+  end if;
+  insert into public.system_incidents(component, severity, message)
+  values (component_name, incident_severity, incident_message);
+end;
+$$;
+
+grant execute on function public.admin_create_incident(text, text, text) to authenticated;
+
+create or replace function public.admin_resolve_incident(incident_id bigint)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+  update public.system_incidents
+  set resolved = true, resolved_at = now()
+  where id = incident_id and resolved = false;
+end;
+$$;
+
+grant execute on function public.admin_resolve_incident(bigint) to authenticated;

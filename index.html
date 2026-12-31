@@ -802,6 +802,16 @@
     .monitor-list { display: grid; gap: 7px; margin-top: 12px; }
     .monitor-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 10px; background: #fff; border: 1px solid #dce3d3; border-radius: 10px; font-size: 11px; }
     .monitor-row.error { color: #9e4939; background: #fff4ef; }
+    .system-banner { display: none; padding: 11px 15px; color: #8a4c24; background: #fff2ce; border-bottom: 1px solid #e2c26b; text-align: center; font-size: 12px; }
+    .system-banner.show { display: block; }
+    .health-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin-top: 12px; }
+    .health-card { padding: 12px; text-align: center; background: #f3f8e9; border: 1px solid #cbd8b8; border-radius: 11px; }
+    .health-card strong { display: block; color: var(--forest-dark); }
+    .health-card.bad strong { color: #a64d3c; }
+    .incident-list { display: grid; gap: 8px; margin-top: 12px; }
+    .incident-row { padding: 11px; background: #fff; border: 1px solid #dce3d3; border-radius: 10px; }
+    .incident-row.critical { background: #fff2ed; border-color: #e8b3a7; }
+    .incident-row.warning { background: #fff8dd; border-color: #e0c86b; }
     .reward-balance { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; color: #755515; font-size: 12px; font-weight: 900; background: #fff2b8; border-radius: 999px; }
     .difficulty-control { display: flex; align-items: center; gap: 8px; margin: 13px 0; padding: 11px 13px; background: #f2f7e8; border: 1px solid #c8d7b7; border-radius: 12px; }
     .difficulty-control strong { margin-right: auto; font-size: 12px; }
@@ -935,6 +945,7 @@
   </style>
 </head>
 <body>
+  <div class="system-banner" id="systemBanner">云端服务暂时不可用，游客功能仍可继续体验；请稍后重试同步。</div>
   <svg class="svg-library" aria-hidden="true">
     <symbol id="i-leaf" viewBox="0 0 64 64"><path d="M13 48C7 24 27 8 53 10c1 27-14 47-40 38Z" fill="currentColor"/><path d="M15 51 47 18M29 38l-2-12m2 12 12 2" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/></symbol>
     <symbol id="i-star" viewBox="0 0 64 64"><path d="m32 5 8 17 19 3-14 13 4 19-17-9-17 9 4-19L5 25l19-3Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/></symbol>
@@ -1273,6 +1284,14 @@
         <div class="monitor-grid" id="monitorGrid"></div>
         <div class="monitor-list" id="monitorList"></div>
       </div>
+      <div id="healthPanel">
+        <h3>系统运行状态</h3>
+        <div class="health-grid" id="healthGrid"></div>
+        <div class="incident-list" id="incidentList"></div>
+        <div class="admin-actions">
+          <button class="secondary" id="addIncidentButton" type="button">记录故障</button>
+        </div>
+      </div>
       <div class="modal-actions"><button class="primary" id="closeAdminButton" type="button">关闭</button></div>
     </div>
   </div>
@@ -1592,6 +1611,22 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         });
       } catch {
         // Telemetry must never interrupt the learning flow.
+      }
+    }
+
+    async function checkSystemHealth() {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 7000);
+        const { data, error } = await cloud.rpc("system_health");
+        clearTimeout(timeout);
+        if (error) throw error;
+        const healthy = data?.database === "ok" && Number(data?.open_incidents || 0) === 0;
+        $("systemBanner").classList.toggle("show", !healthy);
+        return data;
+      } catch {
+        $("systemBanner").classList.add("show");
+        return null;
       }
     }
 
@@ -3782,7 +3817,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("adminNote").textContent = "当前账号没有管理员权限。";
       }
       $("adminModal").classList.add("show");
-      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds(), loadAdminMonitoring()]);
+      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds(), loadAdminMonitoring(), loadAdminHealth()]);
     }
 
     function closeAdminOrders() {
@@ -3917,6 +3952,66 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           <small>${item.time ? new Date(item.time).toLocaleString("zh-CN") : ""}</small>
         </div>
       `).join("") : '<div class="empty-state">暂无监控数据。</div>';
+    }
+
+    async function loadAdminHealth() {
+      if (!isAdmin) return;
+      const { data, error } = await cloud.rpc("admin_system_status");
+      if (error) {
+        $("healthGrid").innerHTML = `<div class="empty-state">状态读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      const cards = [
+        ["数据库", data.health?.database === "ok" ? "正常" : "异常", data.health?.database !== "ok"],
+        ["待处理订单", data.pending_orders || 0, false],
+        ["待处理退款", data.unresolved_refunds || 0, false]
+      ];
+      $("healthGrid").innerHTML = cards.map(([label, value, bad]) =>
+        `<div class="health-card ${bad ? "bad" : ""}"><strong>${escapeHtml(value)}</strong><span>${label}</span></div>`
+      ).join("");
+      const incidents = data.incidents || [];
+      $("incidentList").innerHTML = incidents.length ? incidents.map((incident) => `
+        <div class="incident-row ${incident.severity}">
+          <strong>${escapeHtml(incident.component)} · ${escapeHtml(incident.severity)}</strong>
+          <p>${escapeHtml(incident.message)}</p>
+          <small>${new Date(incident.created_at).toLocaleString("zh-CN")} · ${incident.resolved ? "已解决" : "未解决"}</small>
+          ${incident.resolved ? "" : `<div class="admin-actions"><button class="secondary" type="button" data-resolve-incident="${incident.id}">标记已解决</button></div>`}
+        </div>
+      `).join("") : '<div class="empty-state">当前没有系统故障记录。</div>';
+      document.querySelectorAll("[data-resolve-incident]").forEach((button) =>
+        button.addEventListener("click", () => resolveIncident(button.dataset.resolveIncident))
+      );
+    }
+
+    async function addIncident() {
+      if (!isAdmin) return;
+      const component = window.prompt("故障组件（如 auth/storage/database）", "database");
+      if (component === null) return;
+      const severity = window.prompt("级别：info / warning / critical", "warning");
+      if (severity === null) return;
+      const message = window.prompt("故障说明", "");
+      if (message === null) return;
+      const { error } = await cloud.rpc("admin_create_incident", {
+        component_name: component.trim(),
+        incident_severity: severity.trim(),
+        incident_message: message.trim()
+      });
+      if (error) {
+        window.alert(`记录失败：${error.message}`);
+        return;
+      }
+      await loadAdminHealth();
+      await checkSystemHealth();
+    }
+
+    async function resolveIncident(id) {
+      const { error } = await cloud.rpc("admin_resolve_incident", { incident_id: Number(id) });
+      if (error) {
+        window.alert(`更新失败：${error.message}`);
+        return;
+      }
+      await loadAdminHealth();
+      await checkSystemHealth();
     }
 
     async function changeAdminOrder(orderId, action) {
@@ -4202,6 +4297,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("adminStatusFilter").addEventListener("change", loadAdminOrders);
     $("exportOrdersButton").addEventListener("click", exportOrders);
     $("monitorDays").addEventListener("change", loadAdminMonitoring);
+    $("addIncidentButton").addEventListener("click", addIncident);
     $("restButton").addEventListener("click", openRestSettings);
     $("accountButton").addEventListener("click", openAccount);
     $("buyButton").addEventListener("click", openPurchase);
@@ -4371,6 +4467,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       if (!document.hidden && activeUser) loadMembership();
     });
     trackEvent("page_view", { release: "web" });
+    checkSystemHealth();
+    setInterval(checkSystemHealth, 120000);
     initializeCloudSession();
   </script>
 </body>
