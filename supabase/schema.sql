@@ -2040,3 +2040,150 @@ end;
 $$;
 
 grant execute on function public.toggle_reward_item(uuid, boolean) to authenticated;
+
+create table if not exists public.family_events (
+  id uuid primary key default gen_random_uuid(),
+  parent_id uuid not null references auth.users(id) on delete cascade,
+  child_id uuid not null references auth.users(id) on delete cascade,
+  title text not null check (length(title) between 2 and 100),
+  description text not null default '',
+  event_type text not null default 'study'
+    check (event_type in ('study', 'review', 'reward', 'rest')),
+  starts_at timestamptz not null,
+  ends_at timestamptz,
+  completed boolean not null default false,
+  completed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists family_events_child_start_idx
+  on public.family_events(child_id, starts_at);
+
+alter table public.family_events enable row level security;
+
+drop policy if exists "Families can read events" on public.family_events;
+create policy "Families can read events"
+  on public.family_events for select to authenticated
+  using (parent_id = auth.uid() or child_id = auth.uid());
+
+grant select on public.family_events to authenticated;
+
+create or replace function public.create_family_event(
+  child_user_id uuid,
+  event_title text,
+  event_description text,
+  event_kind text,
+  start_time timestamptz,
+  end_time timestamptz default null
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  event_id uuid;
+begin
+  if event_kind not in ('study', 'review', 'reward', 'rest') then
+    raise exception 'invalid event type';
+  end if;
+  if start_time < now() - interval '5 minutes' then
+    raise exception 'event start time must be in the future';
+  end if;
+  if end_time is not null and end_time <= start_time then
+    raise exception 'event end time must be after start time';
+  end if;
+  if not exists (
+    select 1 from public.profiles
+    where id = child_user_id and role = 'child' and parent_id = auth.uid()
+  ) then
+    raise exception 'linked child not found';
+  end if;
+
+  insert into public.family_events(
+    parent_id, child_id, title, description, event_type, starts_at, ends_at
+  )
+  values (
+    auth.uid(), child_user_id, trim(event_title), trim(coalesce(event_description, '')),
+    event_kind, start_time, end_time
+  )
+  returning id into event_id;
+
+  insert into public.notifications(user_id, type, title, body, link)
+  values (
+    child_user_id, 'family_event', '新的学习安排',
+    '你有一项新安排：' || trim(event_title), 'calendar'
+  );
+  return event_id;
+end;
+$$;
+
+grant execute on function public.create_family_event(uuid, text, text, text, timestamptz, timestamptz) to authenticated;
+
+create or replace function public.list_family_events(days_before integer default 7, days_after integer default 30)
+returns setof public.family_events
+language plpgsql
+stable
+security invoker
+set search_path = public
+as $$
+begin
+  return query
+  select *
+  from public.family_events
+  where starts_at >= date_trunc('day', now()) - make_interval(days => greatest(0, least(coalesce(days_before, 7), 90)))
+    and starts_at < date_trunc('day', now()) + make_interval(days => greatest(1, least(coalesce(days_after, 30), 365)))
+    and (parent_id = auth.uid() or child_id = auth.uid())
+  order by starts_at asc;
+end;
+$$;
+
+grant execute on function public.list_family_events(integer, integer) to authenticated;
+
+create or replace function public.complete_family_event(event_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  target public.family_events%rowtype;
+begin
+  select * into target
+  from public.family_events
+  where id = event_id and child_id = auth.uid()
+  for update;
+  if target.id is null then
+    raise exception 'event not found';
+  end if;
+
+  update public.family_events
+  set completed = true, completed_at = now()
+  where id = target.id;
+
+  insert into public.notifications(user_id, type, title, body, link)
+  values (
+    target.parent_id, 'event_completed', '学习安排已完成',
+    target.title || ' 已由儿童标记完成。', 'calendar'
+  );
+end;
+$$;
+
+grant execute on function public.complete_family_event(uuid) to authenticated;
+
+create or replace function public.delete_family_event(event_id uuid)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+begin
+  delete from public.family_events
+  where id = event_id and parent_id = auth.uid();
+  if not found then
+    raise exception 'event not found';
+  end if;
+end;
+$$;
+
+grant execute on function public.delete_family_event(uuid) to authenticated;

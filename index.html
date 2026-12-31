@@ -777,6 +777,17 @@
     .reward-item-footer span { color: #8b671d; font-size: 12px; font-weight: 900; }
     .redemption-list { display: grid; gap: 8px; margin-top: 14px; }
     .redemption-row { padding: 12px; background: #f8faef; border: 1px solid #dce3d1; border-radius: 11px; }
+    .event-list { display: grid; gap: 9px; margin-top: 14px; }
+    .event-day { color: var(--forest-dark); font-size: 13px; font-weight: 900; }
+    .event-card { padding: 13px; background: #fff; border-left: 5px solid var(--forest); border-radius: 11px; box-shadow: 0 2px 0 #e2e8d8; }
+    .event-card.review { border-left-color: #d48b32; }
+    .event-card.reward { border-left-color: #c7a52a; }
+    .event-card.rest { border-left-color: #5d8eb7; }
+    .event-card.completed { opacity: .65; }
+    .event-card h3 { margin: 0; font-size: 14px; }
+    .event-card p { margin: 5px 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .event-actions { display: flex; gap: 8px; margin-top: 8px; }
+    .event-form { display: grid; gap: 11px; margin-top: 14px; }
     .reward-balance { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; color: #755515; font-size: 12px; font-weight: 900; background: #fff2b8; border-radius: 999px; }
     .difficulty-control { display: flex; align-items: center; gap: 8px; margin: 13px 0; padding: 11px 13px; background: #f2f7e8; border: 1px solid #c8d7b7; border-radius: 12px; }
     .difficulty-control strong { margin-right: auto; font-size: 12px; }
@@ -1134,6 +1145,7 @@
         <button class="learning-tool child-only" id="linkChildButton" type="button">关联家长<small>输入家长提供的 15 分钟绑定码。</small></button>
         <button class="learning-tool" id="tasksButton" type="button">家庭任务<small>查看任务，完成学习并领取星星奖励。</small></button>
         <button class="learning-tool" id="rewardsButton" type="button">奖励商城<small>使用星星兑换家长设置的奖励。</small></button>
+        <button class="learning-tool" id="calendarButton" type="button">家庭日历<small>查看学习、复习和奖励安排。</small></button>
         <button class="learning-tool" id="restButton" type="button">休息提醒<small>设置连续学习时长，到点友好提醒。</small></button>
       </div>
       <p class="format-note">正式账号的进度、错题和学习记录会加密传输并同步到 Supabase 云端；游客账号的数据仅保存在当前浏览器。</p>
@@ -1292,6 +1304,23 @@
               <div class="reward-store" id="rewardStore"></div>
               <div class="redemption-list" id="redemptionList"></div>
               <div class="modal-actions"><button class="primary" id="closeRewardsButton" type="button">关闭</button></div>
+            </div>
+
+            <div class="modal" id="calendarModal" role="dialog" aria-modal="true" aria-labelledby="calendarTitle">
+              <div class="modal-card">
+                <h2 id="calendarTitle">家庭学习日历</h2>
+                <form class="event-form parent-only" id="eventForm">
+                  <label class="field">选择儿童<select id="eventChild"></select></label>
+                  <label class="field">安排名称<input id="eventTitleInput" maxlength="100" required></label>
+                  <label class="field">说明<input id="eventDescriptionInput" maxlength="200"></label>
+                  <label class="field">类型<select id="eventTypeInput"><option value="study">学习任务</option><option value="review">复习巩固</option><option value="reward">奖励兑现</option><option value="rest">休息提醒</option></select></label>
+                  <label class="field">开始时间<input id="eventStartInput" type="datetime-local" required></label>
+                  <label class="field">结束时间<input id="eventEndInput" type="datetime-local"></label>
+                  <button class="primary" type="submit">添加家庭安排</button>
+                </form>
+                <div class="event-list" id="eventList"></div>
+                <div class="modal-actions"><button class="primary" id="closeCalendarButton" type="button">关闭</button></div>
+              </div>
             </div>
           </div>
         </div>
@@ -2754,6 +2783,95 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       await Promise.all([loadRewardItems(), loadRewardChildren(), loadRedemptions(), loadRewardBalance()]);
     }
 
+    async function openCalendar() {
+      closeHelp();
+      $("calendarModal").classList.add("show");
+      $("eventForm").hidden = learningProfile.role !== "parent";
+      await Promise.all([loadEventChildren(), loadFamilyEvents()]);
+    }
+
+    async function loadEventChildren() {
+      if (learningProfile.role !== "parent") return;
+      const { data } = await cloud.rpc("list_linked_children");
+      $("eventChild").innerHTML = data?.length
+        ? data.map((child) => `<option value="${escapeHtml(child.id)}">${escapeHtml(child.display_name)}</option>`).join("")
+        : '<option value="">请先关联儿童账号</option>';
+    }
+
+    async function loadFamilyEvents() {
+      if (!activeUser) return;
+      const { data, error } = await cloud.rpc("list_family_events", { days_before: 7, days_after: 30 });
+      if (error) {
+        $("eventList").innerHTML = `<div class="empty-state">读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      let lastDay = "";
+      $("eventList").innerHTML = data.length ? data.map((event) => {
+        const start = new Date(event.starts_at);
+        const day = start.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });
+        const dayLabel = day !== lastDay ? `<div class="event-day">${day}</div>` : "";
+        lastDay = day;
+        const typeName = ({ study: "学习", review: "复习", reward: "奖励", rest: "休息" })[event.event_type];
+        return `${dayLabel}
+          <article class="event-card ${event.event_type} ${event.completed ? "completed" : ""}">
+            <h3>${escapeHtml(event.title)} · ${typeName}${event.completed ? " · 已完成" : ""}</h3>
+            <p>${start.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}${event.ends_at ? `–${new Date(event.ends_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : ""}<br>${escapeHtml(event.description || "")}</p>
+            <div class="event-actions">
+              ${learningProfile.role === "child" && !event.completed ? `<button class="primary" type="button" data-complete-event="${event.id}">标记完成</button>` : ""}
+              ${learningProfile.role === "parent" ? `<button class="secondary" type="button" data-delete-event="${event.id}">删除</button>` : ""}
+            </div>
+          </article>`;
+      }).join("") : '<div class="empty-state">暂无学习安排。</div>';
+      document.querySelectorAll("[data-complete-event]").forEach((button) =>
+        button.addEventListener("click", () => completeFamilyEvent(button.dataset.completeEvent))
+      );
+      document.querySelectorAll("[data-delete-event]").forEach((button) =>
+        button.addEventListener("click", () => deleteFamilyEvent(button.dataset.deleteEvent))
+      );
+    }
+
+    async function createFamilyEvent(event) {
+      event.preventDefault();
+      if (!$("eventChild").value) {
+        window.alert("请先关联儿童账号。");
+        return;
+      }
+      const toIso = (value) => value ? new Date(value).toISOString() : null;
+      const { error } = await cloud.rpc("create_family_event", {
+        child_user_id: $("eventChild").value,
+        event_title: $("eventTitleInput").value.trim(),
+        event_description: $("eventDescriptionInput").value.trim(),
+        event_kind: $("eventTypeInput").value,
+        start_time: toIso($("eventStartInput").value),
+        end_time: toIso($("eventEndInput").value)
+      });
+      if (error) {
+        window.alert(`创建失败：${error.message}`);
+        return;
+      }
+      $("eventForm").reset();
+      await loadFamilyEvents();
+    }
+
+    async function completeFamilyEvent(eventId) {
+      const { error } = await cloud.rpc("complete_family_event", { event_id: eventId });
+      if (error) {
+        window.alert(`标记失败：${error.message}`);
+        return;
+      }
+      await loadFamilyEvents();
+    }
+
+    async function deleteFamilyEvent(eventId) {
+      if (!window.confirm("确认删除这项家庭安排吗？")) return;
+      const { error } = await cloud.rpc("delete_family_event", { event_id: eventId });
+      if (error) {
+        window.alert(`删除失败：${error.message}`);
+        return;
+      }
+      await loadFamilyEvents();
+    }
+
     async function loadRewardChildren() {
       if (learningProfile.role !== "parent") return;
       const { data } = await cloud.rpc("list_linked_children");
@@ -3842,6 +3960,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("linkParentButton").addEventListener("click", openParentLink);
     $("tasksButton").addEventListener("click", openTasks);
     $("rewardsButton").addEventListener("click", openRewards);
+    $("calendarButton").addEventListener("click", openCalendar);
+    $("eventForm").addEventListener("submit", createFamilyEvent);
+    $("closeCalendarButton").addEventListener("click", () => $("calendarModal").classList.remove("show"));
     $("rewardItemForm").addEventListener("submit", createRewardItem);
     $("closeRewardsButton").addEventListener("click", () => $("rewardsModal").classList.remove("show"));
     $("taskForm").addEventListener("submit", createTask);
@@ -3899,6 +4020,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     });
     $("rewardsModal").addEventListener("click", (event) => {
       if (event.target === $("rewardsModal")) $("rewardsModal").classList.remove("show");
+    });
+    $("calendarModal").addEventListener("click", (event) => {
+      if (event.target === $("calendarModal")) $("calendarModal").classList.remove("show");
     });
     $("notificationModal").addEventListener("click", (event) => {
       if (event.target === $("notificationModal")) $("notificationModal").classList.remove("show");
@@ -3965,6 +4089,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("linkModal").classList.remove("show");
         $("tasksModal").classList.remove("show");
         $("rewardsModal").classList.remove("show");
+        $("calendarModal").classList.remove("show");
         $("notificationModal").classList.remove("show");
         $("achievementModal").classList.remove("show");
       }
