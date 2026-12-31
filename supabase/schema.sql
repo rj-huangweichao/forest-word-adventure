@@ -2790,3 +2790,185 @@ end;
 $$;
 
 grant execute on function public.publish_release(text, text, text, boolean) to authenticated;
+
+create table if not exists public.word_templates (
+  id uuid primary key default gen_random_uuid(),
+  slug text not null unique,
+  title text not null check (length(title) between 2 and 100),
+  description text not null default '',
+  audience text not null default 'general',
+  categories jsonb not null,
+  word_count integer not null check (word_count > 0),
+  category_count integer not null check (category_count > 0),
+  published boolean not null default true,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.template_installs (
+  id bigint generated always as identity primary key,
+  template_id uuid not null references public.word_templates(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  installed_at timestamptz not null default now(),
+  unique (template_id, user_id)
+);
+
+alter table public.word_templates enable row level security;
+alter table public.template_installs enable row level security;
+
+drop policy if exists "Users can read published templates" on public.word_templates;
+create policy "Users can read published templates"
+  on public.word_templates for select to anon, authenticated
+  using (published = true);
+
+drop policy if exists "Users can read own template installs" on public.template_installs;
+create policy "Users can read own template installs"
+  on public.template_installs for select to authenticated
+  using (user_id = auth.uid());
+
+grant select on public.word_templates to anon, authenticated;
+grant select on public.template_installs to authenticated;
+
+create or replace function public.admin_publish_word_template(
+  template_slug text,
+  template_title text,
+  template_description text,
+  template_audience text,
+  template_categories jsonb
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  template_id uuid;
+  words_total integer;
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+  if jsonb_typeof(template_categories) <> 'array' or jsonb_array_length(template_categories) = 0 then
+    raise exception 'template categories required';
+  end if;
+
+  select coalesce(sum(jsonb_array_length(category -> 'words')), 0)::integer
+  into words_total
+  from jsonb_array_elements(template_categories) category;
+
+  if words_total <= 0 then
+    raise exception 'template words required';
+  end if;
+
+  insert into public.word_templates(
+    slug, title, description, audience, categories,
+    word_count, category_count, published, created_by, updated_at
+  )
+  values (
+    lower(regexp_replace(trim(template_slug), '[^a-z0-9_-]', '-', 'g')),
+    trim(template_title),
+    trim(template_description),
+    coalesce(nullif(trim(template_audience), ''), 'general'),
+    template_categories,
+    words_total,
+    jsonb_array_length(template_categories),
+    true,
+    auth.uid(),
+    now()
+  )
+  on conflict (slug) do update set
+    title = excluded.title,
+    description = excluded.description,
+    audience = excluded.audience,
+    categories = excluded.categories,
+    word_count = excluded.word_count,
+    category_count = excluded.category_count,
+    published = true,
+    updated_at = now()
+  returning id into template_id;
+
+  return template_id;
+end;
+$$;
+
+grant execute on function public.admin_publish_word_template(text, text, text, text, jsonb) to authenticated;
+
+create or replace function public.install_word_template(template_id uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  template public.word_templates%rowtype;
+  current_state jsonb;
+begin
+  if auth.uid() is null then
+    raise exception 'login required';
+  end if;
+
+  select * into template
+  from public.word_templates
+  where id = template_id and published = true;
+  if template.id is null then
+    raise exception 'template not found';
+  end if;
+
+  select coalesce(state, '{}'::jsonb) into current_state
+  from public.profiles
+  where id = auth.uid();
+
+  update public.profiles
+  set state = jsonb_set(
+        jsonb_set(
+          current_state,
+          '{library}', template.categories
+        ),
+        '{selection}', (
+          select coalesce(jsonb_agg(category ->> 'id'), '[]'::jsonb)
+          from jsonb_array_elements(template.categories) category
+        )
+      ),
+      updated_at = now()
+  where id = auth.uid();
+
+  insert into public.template_installs(template_id, user_id)
+  values (template.id, auth.uid())
+  on conflict do nothing;
+
+  return jsonb_build_object(
+    'categories', template.categories,
+    'word_count', template.word_count,
+    'category_count', template.category_count
+  );
+end;
+$$;
+
+grant execute on function public.install_word_template(uuid) to authenticated;
+
+create or replace function public.admin_list_template_installs()
+returns table (
+  template_id uuid,
+  title text,
+  installs bigint
+)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+  return query
+  select templates.id, templates.title, count(installs.id)::bigint
+  from public.word_templates templates
+  left join public.template_installs installs on installs.template_id = templates.id
+  group by templates.id, templates.title
+  order by count(installs.id) desc;
+end;
+$$;
+
+grant execute on function public.admin_list_template_installs() to authenticated;

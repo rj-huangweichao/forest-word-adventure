@@ -824,6 +824,11 @@
     .config-form textarea { min-height: 92px; resize: vertical; padding: 10px; font: inherit; border: 1px solid #cbd8bc; border-radius: 9px; }
     .flag-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
     .flag-grid label { display: flex; align-items: center; gap: 8px; padding: 9px; background: #f6f9ef; border-radius: 9px; font-size: 12px; }
+    .template-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 11px; margin-top: 14px; }
+    .template-card { padding: 15px; background: #f8fbf0; border: 1px solid #cddbbc; border-radius: 14px; }
+    .template-card h3 { margin: 0; font-size: 16px; }
+    .template-card p { margin: 7px 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .template-meta { display: flex; justify-content: space-between; gap: 8px; margin: 10px 0; color: #6b765f; font-size: 11px; }
     .reward-balance { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; color: #755515; font-size: 12px; font-weight: 900; background: #fff2b8; border-radius: 999px; }
     .difficulty-control { display: flex; align-items: center; gap: 8px; margin: 13px 0; padding: 11px 13px; background: #f2f7e8; border: 1px solid #c8d7b7; border-radius: 12px; }
     .difficulty-control strong { margin-right: auto; font-size: 12px; }
@@ -945,6 +950,7 @@
       .admin-dashboard { grid-template-columns: repeat(2, 1fr); }
       .achievement-grid { grid-template-columns: 1fr; }
       .reward-store { grid-template-columns: 1fr; }
+      .template-grid { grid-template-columns: 1fr; }
       .workflow-section { padding: 24px 14px 18px; }
       .ribbon-title { font-size: 18px; }
       .workflow-grid { gap: 12px; }
@@ -1185,6 +1191,7 @@
         <button class="learning-tool" id="rewardsButton" type="button">奖励商城<small>使用星星兑换家长设置的奖励。</small></button>
         <button class="learning-tool" id="calendarButton" type="button">家庭日历<small>查看学习、复习和奖励安排。</small></button>
         <button class="learning-tool" id="reportButton" type="button">学习报告<small>生成周/月报告并导出。</small></button>
+        <button class="learning-tool" id="templatesButton" type="button">题库模板<small>浏览公共模板并复制到自己的资料库。</small></button>
         <button class="learning-tool" id="restButton" type="button">休息提醒<small>设置连续学习时长，到点友好提醒。</small></button>
       </div>
       <p class="format-note">正式账号的进度、错题和学习记录会加密传输并同步到 Supabase 云端；游客账号的数据仅保存在当前浏览器。</p>
@@ -1333,6 +1340,14 @@
           <button class="primary" id="publishReleaseButton" type="button">发布并通知用户</button>
         </div>
       </div>
+      <div id="templateAdminPanel">
+        <h3>题库模板中心</h3>
+        <div class="admin-actions">
+          <button class="secondary" id="publishTemplateButton" type="button">发布当前题库为模板</button>
+          <button class="secondary" id="refreshTemplateStatsButton" type="button">刷新安装统计</button>
+        </div>
+        <div class="monitor-list" id="templateStats"></div>
+      </div>
       <div class="modal-actions"><button class="primary" id="closeAdminButton" type="button">关闭</button></div>
     </div>
   </div>
@@ -1411,6 +1426,15 @@
                     <select id="reportChild" hidden aria-label="报告对象"></select>
                     <button class="secondary" id="exportReportCsv" type="button">导出 CSV</button>
                     <button class="secondary" id="exportReportJson" type="button">导出 JSON</button>
+                  </div>
+
+                  <div class="modal" id="templatesModal" role="dialog" aria-modal="true" aria-labelledby="templatesTitle">
+                    <div class="modal-card">
+                      <h2 id="templatesTitle">公共题库模板</h2>
+                      <p class="import-intro">复制模板会替换当前题库，但不会影响已有学习记录、订单或家庭关联。</p>
+                      <div class="template-grid" id="templateGrid"></div>
+                      <div class="modal-actions"><button class="primary" id="closeTemplatesButton" type="button">关闭</button></div>
+                    </div>
                   </div>
                   <div id="reportContent"></div>
                   <div class="modal-actions"><button class="primary" id="closeReportButton" type="button">关闭</button></div>
@@ -1510,6 +1534,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_YimAFTRuuTT7irP0al7Dqw_0r7ujot6";
     const cloud = supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
       auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+    });
+    $("templatesModal").addEventListener("click", (event) => {
+      if (event.target === $("templatesModal")) $("templatesModal").classList.remove("show");
     });
     $("achievementModal").addEventListener("click", (event) => {
       if (event.target === $("achievementModal")) $("achievementModal").classList.remove("show");
@@ -3893,7 +3920,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("adminNote").textContent = "当前账号没有管理员权限。";
       }
       $("adminModal").classList.add("show");
-      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds(), loadAdminMonitoring(), loadAdminHealth(), loadBackupJobs(), loadAdminConfig()]);
+      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds(), loadAdminMonitoring(), loadAdminHealth(), loadBackupJobs(), loadAdminConfig(), loadTemplateStats()]);
     }
 
     function closeAdminOrders() {
@@ -4171,6 +4198,94 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       }
       await loadAppConfig();
       window.alert("发布说明已更新，并已向用户发送通知。");
+    }
+
+    async function openTemplates() {
+      closeHelp();
+      $("templatesModal").classList.add("show");
+      $("templateGrid").innerHTML = '<div class="empty-state">正在读取模板……</div>';
+      const { data, error } = await cloud.from("word_templates")
+        .select("id,slug,title,description,audience,word_count,category_count,updated_at")
+        .eq("published", true)
+        .order("updated_at", { ascending: false });
+      if (error) {
+        $("templateGrid").innerHTML = `<div class="empty-state">读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      $("templateGrid").innerHTML = data.length ? data.map((template) => `
+        <article class="template-card">
+          <h3>${escapeHtml(template.title)}</h3>
+          <p>${escapeHtml(template.description || "")}</p>
+          <div class="template-meta"><span>${template.word_count} 个单词</span><span>${template.category_count} 个主题</span></div>
+          <button class="primary" type="button" data-install-template="${template.id}">复制到我的题库</button>
+        </article>
+      `).join("") : '<div class="empty-state">暂无公开模板。</div>';
+      document.querySelectorAll("[data-install-template]").forEach((button) =>
+        button.addEventListener("click", () => installTemplate(button.dataset.installTemplate))
+      );
+    }
+
+    async function installTemplate(templateId) {
+      if (!activeUser) {
+        openAccount();
+        switchAuthMode("register");
+        $("authNote").className = "auth-note";
+        $("authNote").textContent = "复制云端模板前，请先注册或登录正式账号。";
+        return;
+      }
+      if (!window.confirm("将用模板替换当前题库，已有学习记录仍会保留。确定继续吗？")) return;
+      const { data, error } = await cloud.rpc("install_word_template", { template_id: templateId });
+      if (error) {
+        window.alert(`复制失败：${error.message}`);
+        return;
+      }
+      libraryCategories = normalizeLibrary(data.categories) || libraryCategories;
+      categories = applySelection(libraryCategories, data.categories.map((category) => category.id));
+      state.completed = [];
+      localStorage.setItem("forest-word-library", JSON.stringify(libraryCategories));
+      localStorage.setItem("forest-word-selection", JSON.stringify(categories.map((category) => category.id)));
+      learningProfile.library = structuredClone(libraryCategories);
+      learningProfile.selection = categories.map((category) => category.id);
+      await saveLearningProfile();
+      $("templatesModal").classList.remove("show");
+      showHome();
+      celebrate(25);
+    }
+
+    async function publishCurrentTemplate() {
+      if (!isAdmin) return;
+      const title = window.prompt("模板名称", "小学英语基础词汇");
+      if (!title) return;
+      const slug = window.prompt("模板编号（英文字母、数字、下划线或横线）", "primary-english");
+      if (!slug) return;
+      const description = window.prompt("模板说明", "适合低龄学习者的主题分类单词练习。");
+      if (description === null) return;
+      const audience = window.prompt("适用人群", "小学基础") || "通用";
+      const { error } = await cloud.rpc("admin_publish_word_template", {
+        template_slug: slug,
+        template_title: title,
+        template_description: description,
+        template_audience: audience,
+        template_categories: libraryCategories
+      });
+      if (error) {
+        window.alert(`发布失败：${error.message}`);
+        return;
+      }
+      await loadTemplateStats();
+      window.alert("模板已发布。");
+    }
+
+    async function loadTemplateStats() {
+      if (!isAdmin) return;
+      const { data, error } = await cloud.rpc("admin_list_template_installs");
+      if (error) {
+        $("templateStats").innerHTML = `<div class="empty-state">读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      $("templateStats").innerHTML = data.length ? data.map((item) =>
+        `<div class="monitor-row"><span>${escapeHtml(item.title)}</span><strong>${item.installs} 次安装</strong></div>`
+      ).join("") : '<div class="empty-state">还没有模板。</div>';
     }
 
     async function createBackupManifest() {
@@ -4506,6 +4621,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("restoreDrillButton").addEventListener("click", runRestoreDrill);
     $("saveConfigButton").addEventListener("click", saveAppConfig);
     $("publishReleaseButton").addEventListener("click", publishRelease);
+    $("templatesButton").addEventListener("click", openTemplates);
+    $("closeTemplatesButton").addEventListener("click", () => $("templatesModal").classList.remove("show"));
+    $("publishTemplateButton").addEventListener("click", publishCurrentTemplate);
+    $("refreshTemplateStatsButton").addEventListener("click", loadTemplateStats);
     $("restButton").addEventListener("click", openRestSettings);
     $("accountButton").addEventListener("click", openAccount);
     $("buyButton").addEventListener("click", openPurchase);
@@ -4655,6 +4774,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("rewardsModal").classList.remove("show");
         $("calendarModal").classList.remove("show");
         $("reportModal").classList.remove("show");
+        $("templatesModal").classList.remove("show");
         $("notificationModal").classList.remove("show");
         $("achievementModal").classList.remove("show");
       }
