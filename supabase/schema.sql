@@ -1482,3 +1482,83 @@ as $$
 $$;
 
 grant execute on function public.list_my_achievements() to authenticated;
+
+create or replace function public.get_learning_analytics(days_back integer default 30, target_child_id uuid default null)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  target_id uuid := coalesce(target_child_id, auth.uid());
+  days_limit integer := greatest(1, least(coalesce(days_back, 30), 90));
+  records jsonb;
+  result jsonb;
+begin
+  if target_id <> auth.uid() and not exists (
+    select 1 from public.profiles
+    where id = target_id
+      and role = 'child'
+      and parent_id = auth.uid()
+  ) then
+    raise exception 'not allowed to read this learner';
+  end if;
+
+  select coalesce(state -> 'records', '[]'::jsonb)
+  into records
+  from public.profiles
+  where id = target_id;
+
+  select jsonb_build_object(
+    'daily', (
+      select coalesce(jsonb_agg(jsonb_build_object(
+        'day', bucket.day,
+        'total', bucket.total,
+        'correct', bucket.correct
+      ) order by bucket.day), '[]'::jsonb)
+      from (
+        select
+          date_trunc('day', to_timestamp((item ->> 'time')::double precision / 1000))::date as day,
+          count(*)::integer as total,
+          count(*) filter (where (item ->> 'correct')::boolean)::integer as correct
+        from jsonb_array_elements(records) item
+        where to_timestamp((item ->> 'time')::double precision / 1000) >= now() - make_interval(days => days_limit)
+        group by 1
+      ) bucket
+    ),
+    'categories', (
+      select coalesce(jsonb_agg(jsonb_build_object(
+        'category', category_data.category,
+        'total', category_data.total,
+        'correct', category_data.correct,
+        'accuracy', case when category_data.total = 0 then 0 else round(category_data.correct::numeric / category_data.total * 100, 1) end
+      ) order by category_data.total desc), '[]'::jsonb)
+      from (
+        select
+          item ->> 'category' as category,
+          count(*)::integer as total,
+          count(*) filter (where (item ->> 'correct')::boolean)::integer as correct
+        from jsonb_array_elements(records) item
+        where to_timestamp((item ->> 'time')::double precision / 1000) >= now() - make_interval(days => days_limit)
+        group by 1
+      ) category_data
+    ),
+    'total', (
+      select count(*)::integer
+      from jsonb_array_elements(records) item
+      where to_timestamp((item ->> 'time')::double precision / 1000) >= now() - make_interval(days => days_limit)
+    ),
+    'correct', (
+      select count(*)::integer
+      from jsonb_array_elements(records) item
+      where (item ->> 'correct')::boolean is true
+        and to_timestamp((item ->> 'time')::double precision / 1000) >= now() - make_interval(days => days_limit)
+    )
+  ) into result;
+
+  return result;
+end;
+$$;
+
+grant execute on function public.get_learning_analytics(integer, uuid) to authenticated;
