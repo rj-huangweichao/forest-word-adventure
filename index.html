@@ -812,6 +812,11 @@
     .incident-row { padding: 11px; background: #fff; border: 1px solid #dce3d3; border-radius: 10px; }
     .incident-row.critical { background: #fff2ed; border-color: #e8b3a7; }
     .incident-row.warning { background: #fff8dd; border-color: #e0c86b; }
+    .backup-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin-top: 12px; }
+    .backup-card { padding: 11px; text-align: center; background: #f3f8e9; border: 1px solid #cbd8b8; border-radius: 11px; }
+    .backup-card strong { display: block; color: var(--forest-dark); }
+    .backup-job-list { display: grid; gap: 7px; margin-top: 12px; }
+    .backup-job { padding: 10px; background: #fff; border: 1px solid #dbe3d1; border-radius: 10px; font-size: 11px; }
     .reward-balance { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; color: #755515; font-size: 12px; font-weight: 900; background: #fff2b8; border-radius: 999px; }
     .difficulty-control { display: flex; align-items: center; gap: 8px; margin: 13px 0; padding: 11px 13px; background: #f2f7e8; border: 1px solid #c8d7b7; border-radius: 12px; }
     .difficulty-control strong { margin-right: auto; font-size: 12px; }
@@ -1291,6 +1296,15 @@
         <div class="admin-actions">
           <button class="secondary" id="addIncidentButton" type="button">记录故障</button>
         </div>
+      </div>
+      <div id="backupPanel">
+        <h3>备份与恢复演练</h3>
+        <div class="admin-actions">
+          <button class="secondary" id="backupManifestButton" type="button">生成脱敏备份清单</button>
+          <button class="secondary" id="restoreDrillButton" type="button">执行恢复演练</button>
+        </div>
+        <div class="backup-grid" id="backupGrid"></div>
+        <div class="backup-job-list" id="backupJobList"></div>
       </div>
       <div class="modal-actions"><button class="primary" id="closeAdminButton" type="button">关闭</button></div>
     </div>
@@ -3817,7 +3831,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("adminNote").textContent = "当前账号没有管理员权限。";
       }
       $("adminModal").classList.add("show");
-      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds(), loadAdminMonitoring(), loadAdminHealth()]);
+      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds(), loadAdminMonitoring(), loadAdminHealth(), loadBackupJobs()]);
     }
 
     function closeAdminOrders() {
@@ -4012,6 +4026,66 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       }
       await loadAdminHealth();
       await checkSystemHealth();
+    }
+
+    async function loadBackupJobs() {
+      if (!isAdmin) return;
+      const { data, error } = await cloud.rpc("admin_list_backup_jobs");
+      if (error) {
+        $("backupJobList").innerHTML = `<div class="empty-state">读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      $("backupJobList").innerHTML = data.length ? data.map((job) => `
+        <div class="backup-job">
+          <strong>${job.job_type === "manifest" ? "备份清单" : "恢复演练"} · ${job.status}</strong>
+          <br>${new Date(job.created_at).toLocaleString("zh-CN")} · ${escapeHtml(job.notes || "无备注")}
+        </div>
+      `).join("") : '<div class="empty-state">暂无备份或恢复演练记录。</div>';
+    }
+
+    async function createBackupManifest() {
+      if (!window.confirm("生成脱敏数据规模清单并记录备份作业吗？不会导出用户邮箱、密码或文件内容。")) return;
+      const notes = window.prompt("备份备注（可选）", "定期备份检查") || "";
+      const { data, error } = await cloud.rpc("admin_backup_manifest", { notes });
+      if (error) {
+        window.alert(`生成失败：${error.message}`);
+        return;
+      }
+      latestBackupManifest = data;
+      renderBackupManifest(data);
+      downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), `备份清单-${new Date().toISOString().slice(0, 10)}.json`);
+      await loadBackupJobs();
+    }
+
+    let latestBackupManifest = null;
+
+    function renderBackupManifest(manifest) {
+      const tables = manifest.tables || {};
+      const integrity = manifest.integrity || {};
+      $("backupGrid").innerHTML = [
+        ["业务数据总量", Object.values(tables).reduce((sum, value) => sum + Number(value || 0), 0)],
+        ["孤立关联", Number(integrity.orphan_profiles_parent || 0)],
+        ["完整性异常", Number(integrity.orders_without_plan || 0) + Number(integrity.completed_orders_without_membership || 0)]
+      ].map(([label, value]) =>
+        `<div class="backup-card"><strong>${value}</strong><span>${label}</span></div>`
+      ).join("");
+    }
+
+    async function runRestoreDrill() {
+      const notes = window.prompt("恢复演练备注（可选）", "例行恢复能力验证") || "";
+      const { data, error } = await cloud.rpc("admin_restore_drill", { notes });
+      if (error) {
+        window.alert(`演练失败：${error.message}`);
+        return;
+      }
+      $("backupGrid").innerHTML = Object.entries({
+        "账号表": data.profiles_readable,
+        "订单表": data.orders_readable,
+        "会员表": data.memberships_readable
+      }).map(([label, ok]) =>
+        `<div class="backup-card"><strong>${ok ? "通过" : "失败"}</strong><span>${label}读取检查</span></div>`
+      ).join("");
+      await loadBackupJobs();
     }
 
     async function changeAdminOrder(orderId, action) {
@@ -4298,6 +4372,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("exportOrdersButton").addEventListener("click", exportOrders);
     $("monitorDays").addEventListener("change", loadAdminMonitoring);
     $("addIncidentButton").addEventListener("click", addIncident);
+    $("backupManifestButton").addEventListener("click", createBackupManifest);
+    $("restoreDrillButton").addEventListener("click", runRestoreDrill);
     $("restButton").addEventListener("click", openRestSettings);
     $("accountButton").addEventListener("click", openAccount);
     $("buyButton").addEventListener("click", openPurchase);

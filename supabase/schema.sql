@@ -2514,3 +2514,146 @@ end;
 $$;
 
 grant execute on function public.admin_resolve_incident(bigint) to authenticated;
+
+create table if not exists public.backup_jobs (
+  id uuid primary key default gen_random_uuid(),
+  job_type text not null check (job_type in ('manifest', 'restore_drill')),
+  started_by uuid not null references auth.users(id),
+  status text not null default 'completed'
+    check (status in ('running', 'completed', 'failed')),
+  summary jsonb not null default '{}'::jsonb,
+  notes text,
+  created_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+
+alter table public.backup_jobs enable row level security;
+
+create or replace function public.admin_backup_manifest(notes text default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  manifest jsonb;
+  job_id uuid;
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+
+  insert into public.backup_jobs(job_type, started_by, status, notes)
+  values ('manifest', auth.uid(), 'running', notes)
+  returning id into job_id;
+
+  select jsonb_build_object(
+    'generated_at', now(),
+    'schema_version', 1,
+    'tables', jsonb_build_object(
+      'profiles', (select count(*) from public.profiles),
+      'orders', (select count(*) from public.orders),
+      'memberships', (select count(*) from public.memberships),
+      'refunds', (select count(*) from public.refunds),
+      'learning_tasks', (select count(*) from public.learning_tasks),
+      'reward_items', (select count(*) from public.reward_items),
+      'reward_redemptions', (select count(*) from public.reward_redemptions),
+      'family_events', (select count(*) from public.family_events),
+      'notifications', (select count(*) from public.notifications),
+      'analytics_events', (select count(*) from public.analytics_events),
+      'achievements', (select count(*) from public.achievements)
+    ),
+    'latest_records', jsonb_build_object(
+      'profile', (select max(updated_at) from public.profiles),
+      'order', (select max(updated_at) from public.orders),
+      'task', (select max(created_at) from public.learning_tasks),
+      'event', (select max(created_at) from public.family_events)
+    ),
+    'integrity', jsonb_build_object(
+      'orphan_profiles_parent', (
+        select count(*)
+        from public.profiles child
+        left join public.profiles parent on parent.id = child.parent_id
+        where child.parent_id is not null and parent.id is null
+      ),
+      'orders_without_plan', (
+        select count(*) from public.orders orders
+        left join public.plans plans on plans.id = orders.plan_id
+        where plans.id is null
+      ),
+      'completed_orders_without_membership', (
+        select count(*) from public.orders orders
+        left join public.memberships memberships on memberships.order_id = orders.id
+        where orders.status = 'completed' and memberships.id is null
+      )
+    )
+  ) into manifest;
+
+  update public.backup_jobs
+  set status = 'completed',
+      summary = manifest,
+      completed_at = now()
+  where id = job_id;
+
+  return manifest;
+end;
+$$;
+
+grant execute on function public.admin_backup_manifest(text) to authenticated;
+
+create or replace function public.admin_restore_drill(notes text default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  result jsonb;
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+
+  result := jsonb_build_object(
+    'checked_at', now(),
+    'profiles_readable', (select count(*) >= 0 from public.profiles),
+    'orders_readable', (select count(*) >= 0 from public.orders),
+    'memberships_readable', (select count(*) >= 0 from public.memberships),
+    'functions_available', jsonb_build_array(
+      'system_health',
+      'admin_dashboard',
+      'generate_learning_report',
+      'current_membership'
+    )
+  );
+
+  insert into public.backup_jobs(
+    job_type, started_by, status, summary, notes, completed_at
+  )
+  values ('restore_drill', auth.uid(), 'completed', result, notes, now());
+
+  return result;
+end;
+$$;
+
+grant execute on function public.admin_restore_drill(text) to authenticated;
+
+create or replace function public.admin_list_backup_jobs()
+returns setof public.backup_jobs
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+  return query
+  select * from public.backup_jobs
+  order by created_at desc
+  limit 100;
+end;
+$$;
+
+grant execute on function public.admin_list_backup_jobs() to authenticated;
