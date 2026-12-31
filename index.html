@@ -760,6 +760,16 @@
     .review-plan { display: grid; gap: 8px; margin: 13px 0; padding: 14px; background: #fff8dc; border: 1px solid #dfc268; border-radius: 14px; }
     .review-plan-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; background: #fff; border-radius: 9px; }
     .review-plan-row small { color: var(--muted); }
+    .task-list { display: grid; gap: 10px; margin-top: 14px; }
+    .task-card { padding: 14px; background: #fff; border: 1px solid #dce3d3; border-radius: 14px; }
+    .task-card h3 { margin: 0; font-size: 15px; }
+    .task-card p { margin: 7px 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .task-progress { height: 10px; overflow: hidden; background: #e9eee1; border-radius: 999px; }
+    .task-progress i { display: block; height: 100%; background: var(--leaf); border-radius: inherit; }
+    .task-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+    .task-actions span { color: #8a6721; font-size: 11px; font-weight: 900; }
+    .task-form { display: grid; gap: 11px; margin-top: 14px; }
+    .reward-balance { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; color: #755515; font-size: 12px; font-weight: 900; background: #fff2b8; border-radius: 999px; }
     .difficulty-control { display: flex; align-items: center; gap: 8px; margin: 13px 0; padding: 11px 13px; background: #f2f7e8; border: 1px solid #c8d7b7; border-radius: 12px; }
     .difficulty-control strong { margin-right: auto; font-size: 12px; }
     .difficulty-control select { min-height: 34px; padding: 0 9px; border: 1px solid #b9c8a7; border-radius: 8px; }
@@ -1113,6 +1123,7 @@
         <button class="learning-tool admin-only" id="adminButton" type="button">订单管理<small>核验付款、开通会员和查看订单。</small></button>
         <button class="learning-tool parent-only" id="linkParentButton" type="button">儿童账号关联<small>生成绑定码，管理和解绑儿童账号。</small></button>
         <button class="learning-tool child-only" id="linkChildButton" type="button">关联家长<small>输入家长提供的 15 分钟绑定码。</small></button>
+        <button class="learning-tool" id="tasksButton" type="button">家庭任务<small>查看任务，完成学习并领取星星奖励。</small></button>
         <button class="learning-tool" id="restButton" type="button">休息提醒<small>设置连续学习时长，到点友好提醒。</small></button>
       </div>
       <p class="format-note">正式账号的进度、错题和学习记录会加密传输并同步到 Supabase 云端；游客账号的数据仅保存在当前浏览器。</p>
@@ -1238,6 +1249,23 @@
           <button class="primary" id="createLinkCodeButton" type="button">生成绑定码</button>
           <span class="link-code" id="linkCode" hidden></span>
           <div class="child-link-list" id="linkedChildrenList"></div>
+        </div>
+
+        <div class="modal" id="tasksModal" role="dialog" aria-modal="true" aria-labelledby="tasksTitle">
+          <div class="modal-card">
+            <h2 id="tasksTitle">家庭学习任务</h2>
+            <div class="reward-balance" id="rewardBalance">星星奖励 0</div>
+            <form class="task-form parent-only" id="taskForm">
+              <label class="field">选择儿童<select id="taskChild"></select></label>
+              <label class="field">任务名称<input id="taskTitleInput" maxlength="100" required placeholder="例如：今天答对 10 个水果单词"></label>
+              <label class="field">任务说明<input id="taskDescriptionInput" maxlength="200" placeholder="可选"></label>
+              <label class="field">答对目标<input id="taskTargetInput" type="number" min="1" max="500" value="10" required></label>
+              <label class="field">星星奖励<input id="taskRewardInput" type="number" min="1" max="10000" value="20" required></label>
+              <button class="primary" type="submit">发布学习任务</button>
+            </form>
+            <div class="task-list" id="taskList"></div>
+            <div class="modal-actions"><button class="primary" id="closeTasksButton" type="button">关闭</button></div>
+          </div>
         </div>
         <div id="childLinkPanel" hidden>
           <p class="import-intro">输入家长提供的绑定码，确认后将替换当前家长关联。</p>
@@ -2684,6 +2712,108 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       else await loadCurrentParent();
     }
 
+    async function openTasks() {
+      closeHelp();
+      $("tasksModal").classList.add("show");
+      $("taskForm").hidden = learningProfile.role !== "parent";
+      await Promise.all([loadTasks(), loadTaskChildren(), loadRewardBalance()]);
+    }
+
+    async function loadRewardBalance() {
+      if (!activeUser) return;
+      const { data, error } = await cloud.from("profiles").select("reward_points").eq("id", activeUser.id).single();
+      $("rewardBalance").textContent = error ? "星星奖励读取失败" : `星星奖励 ${data.reward_points || 0}`;
+    }
+
+    async function loadTaskChildren() {
+      if (learningProfile.role !== "parent") return;
+      const { data } = await cloud.rpc("list_linked_children");
+      $("taskChild").innerHTML = data?.length
+        ? data.map((child) => `<option value="${escapeHtml(child.id)}">${escapeHtml(child.display_name)}</option>`).join("")
+        : '<option value="">请先关联儿童账号</option>';
+    }
+
+    async function loadTasks() {
+      if (!activeUser) {
+        $("taskList").innerHTML = '<div class="empty-state">正式账号登录后才能使用家庭任务。</div>';
+        return;
+      }
+      await cloud.rpc("refresh_my_tasks");
+      const { data, error } = await cloud.from("learning_tasks")
+        .select("id,title,description,target_correct,reward_points,progress_correct,status,created_at,child_id,parent_id")
+        .order("created_at", { ascending: false });
+      if (error) {
+        $("taskList").innerHTML = `<div class="empty-state">读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      $("taskList").innerHTML = data.length ? data.map((task) => `
+        <article class="task-card">
+          <h3>${escapeHtml(task.title)}</h3>
+          <p>${escapeHtml(task.description || "")}</p>
+          <div class="task-progress"><i style="width:${Math.min(100, task.progress_correct / task.target_correct * 100)}%"></i></div>
+          <div class="task-actions">
+            <span>${task.progress_correct}/${task.target_correct} · 奖励 ${task.reward_points} 星 · ${taskStatusLabel(task.status)}</span>
+            <div>
+              ${learningProfile.role === "parent" && task.status === "submitted" ? `<button class="primary" type="button" data-task-complete="${task.id}">验收并发奖励</button>` : ""}
+              ${learningProfile.role === "parent" && ["active", "submitted"].includes(task.status) ? `<button class="secondary" type="button" data-task-cancel="${task.id}">取消</button>` : ""}
+            </div>
+          </div>
+        </article>
+      `).join("") : '<div class="empty-state">还没有学习任务。</div>';
+      document.querySelectorAll("[data-task-complete]").forEach((button) =>
+        button.addEventListener("click", () => completeTask(button.dataset.taskComplete))
+      );
+      document.querySelectorAll("[data-task-cancel]").forEach((button) =>
+        button.addEventListener("click", () => cancelTask(button.dataset.taskCancel))
+      );
+    }
+
+    function taskStatusLabel(status) {
+      return ({ active: "进行中", submitted: "待验收", completed: "已完成", cancelled: "已取消" })[status] || status;
+    }
+
+    async function createTask(event) {
+      event.preventDefault();
+      if (!$("taskChild").value) {
+        window.alert("请先关联儿童账号。");
+        return;
+      }
+      const { error } = await cloud.rpc("create_learning_task", {
+        child_user_id: $("taskChild").value,
+        task_title: $("taskTitleInput").value.trim(),
+        task_description: $("taskDescriptionInput").value.trim(),
+        target_correct: Number($("taskTargetInput").value),
+        reward_amount: Number($("taskRewardInput").value)
+      });
+      if (error) {
+        window.alert(`发布失败：${error.message}`);
+        return;
+      }
+      $("taskForm").reset();
+      $("taskTargetInput").value = 10;
+      $("taskRewardInput").value = 20;
+      await loadTasks();
+    }
+
+    async function completeTask(taskId) {
+      const { error } = await cloud.rpc("complete_learning_task", { task_id: taskId });
+      if (error) {
+        window.alert(`验收失败：${error.message}`);
+        return;
+      }
+      await Promise.all([loadTasks(), loadRewardBalance()]);
+    }
+
+    async function cancelTask(taskId) {
+      if (!window.confirm("确定取消这个学习任务吗？")) return;
+      const { error } = await cloud.rpc("cancel_learning_task", { task_id: taskId });
+      if (error) {
+        window.alert(`取消失败：${error.message}`);
+        return;
+      }
+      await loadTasks();
+    }
+
     async function createLinkCode() {
       const { data, error } = await cloud.rpc("create_parent_link_code");
       if (error) {
@@ -3555,6 +3685,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("achievementButton").addEventListener("click", openAchievements);
     $("closeAchievementButton").addEventListener("click", () => $("achievementModal").classList.remove("show"));
     $("linkParentButton").addEventListener("click", openParentLink);
+    $("tasksButton").addEventListener("click", openTasks);
+    $("taskForm").addEventListener("submit", createTask);
+    $("closeTasksButton").addEventListener("click", () => $("tasksModal").classList.remove("show"));
     $("linkChildButton").addEventListener("click", openParentLink);
     $("createLinkCodeButton").addEventListener("click", createLinkCode);
     $("redeemLinkCodeButton").addEventListener("click", redeemLinkCode);
@@ -3602,6 +3735,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     });
     $("linkModal").addEventListener("click", (event) => {
       if (event.target === $("linkModal")) $("linkModal").classList.remove("show");
+    });
+    $("tasksModal").addEventListener("click", (event) => {
+      if (event.target === $("tasksModal")) $("tasksModal").classList.remove("show");
     });
     $("notificationModal").addEventListener("click", (event) => {
       if (event.target === $("notificationModal")) $("notificationModal").classList.remove("show");
@@ -3666,6 +3802,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         closeAdminOrders();
         $("legalModal").classList.remove("show");
         $("linkModal").classList.remove("show");
+        $("tasksModal").classList.remove("show");
         $("notificationModal").classList.remove("show");
         $("achievementModal").classList.remove("show");
       }

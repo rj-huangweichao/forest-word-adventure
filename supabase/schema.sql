@@ -1668,3 +1668,178 @@ end;
 $$;
 
 grant execute on function public.set_my_difficulty(text) to authenticated;
+
+alter table public.profiles
+  add column if not exists reward_points integer not null default 0 check (reward_points >= 0);
+
+create table if not exists public.learning_tasks (
+  id uuid primary key default gen_random_uuid(),
+  parent_id uuid not null references auth.users(id) on delete cascade,
+  child_id uuid not null references auth.users(id) on delete cascade,
+  title text not null check (length(title) between 2 and 100),
+  description text not null default '',
+  target_correct integer not null check (target_correct between 1 and 500),
+  reward_points integer not null check (reward_points between 1 and 10000),
+  progress_correct integer not null default 0,
+  status text not null default 'active'
+    check (status in ('active', 'submitted', 'completed', 'cancelled')),
+  created_at timestamptz not null default now(),
+  submitted_at timestamptz,
+  completed_at timestamptz
+);
+
+create index if not exists learning_tasks_child_status_idx
+  on public.learning_tasks(child_id, status, created_at desc);
+
+alter table public.learning_tasks enable row level security;
+
+drop policy if exists "Parents and children can read their tasks" on public.learning_tasks;
+create policy "Parents and children can read their tasks"
+  on public.learning_tasks for select to authenticated
+  using (parent_id = auth.uid() or child_id = auth.uid());
+
+grant select on public.learning_tasks to authenticated;
+
+create or replace function public.create_learning_task(
+  child_user_id uuid,
+  task_title text,
+  task_description text,
+  target_correct integer,
+  reward_amount integer
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  task_id uuid;
+begin
+  if target_correct not between 1 and 500 or reward_amount not between 1 and 10000 then
+    raise exception 'invalid task target or reward';
+  end if;
+  if not exists (
+    select 1 from public.profiles
+    where id = child_user_id and role = 'child' and parent_id = auth.uid()
+  ) then
+    raise exception 'linked child not found';
+  end if;
+
+  insert into public.learning_tasks(parent_id, child_id, title, description, target_correct, reward_points)
+  values (auth.uid(), child_user_id, trim(task_title), trim(coalesce(task_description, '')), target_correct, reward_amount)
+  returning id into task_id;
+
+  insert into public.notifications(user_id, type, title, body, link)
+  values (child_user_id, 'task_assigned', '收到新的学习任务', trim(task_title), 'tasks');
+  return task_id;
+end;
+$$;
+
+grant execute on function public.create_learning_task(uuid, text, text, integer, integer) to authenticated;
+
+create or replace function public.refresh_my_tasks()
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  since_start timestamptz;
+  affected integer := 0;
+  task public.learning_tasks%rowtype;
+begin
+  for task in
+    select * from public.learning_tasks
+    where child_id = auth.uid() and status = 'active'
+    for update
+  loop
+    since_start := task.created_at;
+    select count(*)::integer into task.progress_correct
+    from jsonb_array_elements(
+      coalesce((select state -> 'records' from public.profiles where id = auth.uid()), '[]'::jsonb)
+    ) record
+    where (record ->> 'correct')::boolean is true
+      and to_timestamp((record ->> 'time')::double precision / 1000) >= since_start;
+
+    update public.learning_tasks
+    set progress_correct = least(task.progress_correct, task.target_correct),
+        status = case when task.progress_correct >= task.target_correct then 'submitted' else 'active' end,
+        submitted_at = case when task.progress_correct >= task.target_correct then coalesce(submitted_at, now()) else submitted_at end
+    where id = task.id;
+
+    if task.progress_correct >= task.target_correct then
+      insert into public.notifications(user_id, type, title, body, link)
+      select task.parent_id, 'task_submitted', '儿童已完成任务',
+             '任务“' || task.title || '”已提交验收。任务ID：' || task.id::text, 'tasks'
+      where not exists (
+        select 1 from public.notifications
+        where user_id = task.parent_id
+          and type = 'task_submitted'
+          and body like '%' || task.id::text || '%'
+      );
+    end if;
+    affected := affected + 1;
+  end loop;
+  return affected;
+end;
+$$;
+
+grant execute on function public.refresh_my_tasks() to authenticated;
+
+create or replace function public.complete_learning_task(task_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  task public.learning_tasks%rowtype;
+begin
+  select * into task from public.learning_tasks where id = task_id for update;
+  if task.id is null or task.parent_id <> auth.uid() then
+    raise exception 'task not found';
+  end if;
+  if task.status <> 'submitted' then
+    raise exception 'task must be submitted first';
+  end if;
+
+  update public.learning_tasks
+  set status = 'completed', completed_at = now()
+  where id = task.id;
+
+  update public.profiles
+  set reward_points = reward_points + task.reward_points, updated_at = now()
+  where id = task.child_id;
+
+  insert into public.notifications(user_id, type, title, body, link)
+  values (
+    task.child_id,
+    'task_completed',
+    '任务验收成功',
+    '获得 ' || task.reward_points || ' 点星星奖励：' || task.title,
+    'tasks'
+  );
+end;
+$$;
+
+grant execute on function public.complete_learning_task(uuid) to authenticated;
+
+create or replace function public.cancel_learning_task(task_id uuid)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+begin
+  update public.learning_tasks
+  set status = 'cancelled'
+  where id = task_id
+    and parent_id = auth.uid()
+    and status in ('active', 'submitted');
+  if not found then
+    raise exception 'task cannot be cancelled';
+  end if;
+end;
+$$;
+
+grant execute on function public.cancel_learning_task(uuid) to authenticated;
