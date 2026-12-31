@@ -1843,3 +1843,200 @@ end;
 $$;
 
 grant execute on function public.cancel_learning_task(uuid) to authenticated;
+
+create table if not exists public.reward_items (
+  id uuid primary key default gen_random_uuid(),
+  parent_id uuid not null references auth.users(id) on delete cascade,
+  child_id uuid not null references auth.users(id) on delete cascade,
+  title text not null check (length(title) between 2 and 100),
+  description text not null default '',
+  cost_points integer not null check (cost_points between 1 and 10000),
+  stock integer not null check (stock between 0 and 10000),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.reward_redemptions (
+  id uuid primary key default gen_random_uuid(),
+  reward_item_id uuid not null references public.reward_items(id),
+  parent_id uuid not null references auth.users(id),
+  child_id uuid not null references auth.users(id),
+  cost_points integer not null,
+  status text not null default 'pending'
+    check (status in ('pending', 'fulfilled', 'rejected', 'cancelled')),
+  created_at timestamptz not null default now(),
+  reviewed_at timestamptz
+);
+
+alter table public.reward_items enable row level security;
+alter table public.reward_redemptions enable row level security;
+
+drop policy if exists "Families can read reward items" on public.reward_items;
+create policy "Families can read reward items"
+  on public.reward_items for select to authenticated
+  using (parent_id = auth.uid() or child_id = auth.uid());
+
+drop policy if exists "Families can read reward redemptions" on public.reward_redemptions;
+create policy "Families can read reward redemptions"
+  on public.reward_redemptions for select to authenticated
+  using (parent_id = auth.uid() or child_id = auth.uid());
+
+grant select on public.reward_items to authenticated;
+grant select on public.reward_redemptions to authenticated;
+
+create or replace function public.create_reward_item(
+  child_user_id uuid,
+  item_title text,
+  item_description text,
+  point_cost integer,
+  item_stock integer
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  item_id uuid;
+begin
+  if not exists (
+    select 1 from public.profiles
+    where id = child_user_id and role = 'child' and parent_id = auth.uid()
+  ) then
+    raise exception 'linked child not found';
+  end if;
+
+  insert into public.reward_items(parent_id, child_id, title, description, cost_points, stock)
+  values (auth.uid(), child_user_id, trim(item_title), trim(coalesce(item_description, '')), point_cost, item_stock)
+  returning id into item_id;
+  return item_id;
+end;
+$$;
+
+grant execute on function public.create_reward_item(uuid, text, text, integer, integer) to authenticated;
+
+create or replace function public.redeem_reward_item(item_id uuid)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  item public.reward_items%rowtype;
+  balance integer;
+  redemption_id uuid;
+begin
+  select * into item
+  from public.reward_items
+  where id = item_id and child_id = auth.uid() and active = true
+  for update;
+  if item.id is null then
+    raise exception 'reward item not found';
+  end if;
+  if item.stock <= 0 then
+    raise exception 'reward is out of stock';
+  end if;
+
+  select reward_points into balance
+  from public.profiles
+  where id = auth.uid()
+  for update;
+  if balance < item.cost_points then
+    raise exception 'not enough reward points';
+  end if;
+
+  update public.profiles
+  set reward_points = reward_points - item.cost_points, updated_at = now()
+  where id = auth.uid();
+
+  update public.reward_items
+  set stock = stock - 1
+  where id = item.id;
+
+  insert into public.reward_redemptions(
+    reward_item_id, parent_id, child_id, cost_points
+  )
+  values (item.id, item.parent_id, auth.uid(), item.cost_points)
+  returning id into redemption_id;
+
+  insert into public.notifications(user_id, type, title, body, link)
+  values (
+    item.parent_id,
+    'reward_requested',
+    '儿童申请兑换奖励',
+    item.title || '：消费 ' || item.cost_points || ' 点星星，等待家长确认兑现。',
+    'rewards'
+  );
+  return redemption_id;
+end;
+$$;
+
+grant execute on function public.redeem_reward_item(uuid) to authenticated;
+
+create or replace function public.review_reward_redemption(redemption_id uuid, new_status text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  redemption public.reward_redemptions%rowtype;
+begin
+  if new_status not in ('fulfilled', 'rejected') then
+    raise exception 'invalid redemption status';
+  end if;
+
+  select * into redemption
+  from public.reward_redemptions
+  where id = redemption_id and parent_id = auth.uid()
+  for update;
+  if redemption.id is null or redemption.status <> 'pending' then
+    raise exception 'redemption not found';
+  end if;
+
+  update public.reward_redemptions
+  set status = new_status, reviewed_at = now()
+  where id = redemption.id;
+
+  if new_status = 'rejected' then
+    update public.profiles
+    set reward_points = reward_points + redemption.cost_points, updated_at = now()
+    where id = redemption.child_id;
+    update public.reward_items
+    set stock = stock + 1
+    where id = redemption.reward_item_id;
+  end if;
+
+  insert into public.notifications(user_id, type, title, body, link)
+  values (
+    redemption.child_id,
+    case when new_status = 'fulfilled' then 'reward_fulfilled' else 'reward_rejected' end,
+    case when new_status = 'fulfilled' then '奖励已兑现' else '兑换未通过' end,
+    case when new_status = 'fulfilled'
+      then '家长已确认奖励兑现。'
+      else '兑换被家长拒绝，星星已退回。'
+    end,
+    'rewards'
+  );
+end;
+$$;
+
+grant execute on function public.review_reward_redemption(uuid, text) to authenticated;
+
+create or replace function public.toggle_reward_item(item_id uuid, new_active boolean)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+begin
+  update public.reward_items
+  set active = new_active
+  where id = item_id and parent_id = auth.uid();
+  if not found then
+    raise exception 'reward item not found';
+  end if;
+end;
+$$;
+
+grant execute on function public.toggle_reward_item(uuid, boolean) to authenticated;

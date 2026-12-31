@@ -769,6 +769,14 @@
     .task-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
     .task-actions span { color: #8a6721; font-size: 11px; font-weight: 900; }
     .task-form { display: grid; gap: 11px; margin-top: 14px; }
+    .reward-store { display: grid; grid-template-columns: repeat(2, 1fr); gap: 11px; margin-top: 14px; }
+    .reward-item { padding: 14px; background: #fff8dc; border: 1px solid #dfc36a; border-radius: 14px; }
+    .reward-item h3 { margin: 0; font-size: 15px; }
+    .reward-item p { margin: 6px 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+    .reward-item-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+    .reward-item-footer span { color: #8b671d; font-size: 12px; font-weight: 900; }
+    .redemption-list { display: grid; gap: 8px; margin-top: 14px; }
+    .redemption-row { padding: 12px; background: #f8faef; border: 1px solid #dce3d1; border-radius: 11px; }
     .reward-balance { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; color: #755515; font-size: 12px; font-weight: 900; background: #fff2b8; border-radius: 999px; }
     .difficulty-control { display: flex; align-items: center; gap: 8px; margin: 13px 0; padding: 11px 13px; background: #f2f7e8; border: 1px solid #c8d7b7; border-radius: 12px; }
     .difficulty-control strong { margin-right: auto; font-size: 12px; }
@@ -889,6 +897,7 @@
       .account-tools { grid-template-columns: 1fr; }
       .admin-dashboard { grid-template-columns: repeat(2, 1fr); }
       .achievement-grid { grid-template-columns: 1fr; }
+      .reward-store { grid-template-columns: 1fr; }
       .workflow-section { padding: 24px 14px 18px; }
       .ribbon-title { font-size: 18px; }
       .workflow-grid { gap: 12px; }
@@ -1124,6 +1133,7 @@
         <button class="learning-tool parent-only" id="linkParentButton" type="button">儿童账号关联<small>生成绑定码，管理和解绑儿童账号。</small></button>
         <button class="learning-tool child-only" id="linkChildButton" type="button">关联家长<small>输入家长提供的 15 分钟绑定码。</small></button>
         <button class="learning-tool" id="tasksButton" type="button">家庭任务<small>查看任务，完成学习并领取星星奖励。</small></button>
+        <button class="learning-tool" id="rewardsButton" type="button">奖励商城<small>使用星星兑换家长设置的奖励。</small></button>
         <button class="learning-tool" id="restButton" type="button">休息提醒<small>设置连续学习时长，到点友好提醒。</small></button>
       </div>
       <p class="format-note">正式账号的进度、错题和学习记录会加密传输并同步到 Supabase 云端；游客账号的数据仅保存在当前浏览器。</p>
@@ -1265,6 +1275,24 @@
             </form>
             <div class="task-list" id="taskList"></div>
             <div class="modal-actions"><button class="primary" id="closeTasksButton" type="button">关闭</button></div>
+          </div>
+
+          <div class="modal" id="rewardsModal" role="dialog" aria-modal="true" aria-labelledby="rewardsTitle">
+            <div class="modal-card">
+              <h2 id="rewardsTitle">星星奖励商城</h2>
+              <div class="reward-balance" id="rewardStoreBalance">可用星星 0</div>
+              <form class="task-form parent-only" id="rewardItemForm">
+                <label class="field">选择儿童<select id="rewardChild"></select></label>
+                <label class="field">奖励名称<input id="rewardTitleInput" maxlength="100" required placeholder="例如：额外 20 分钟游戏时间"></label>
+                <label class="field">奖励说明<input id="rewardDescriptionInput" maxlength="200" placeholder="可选"></label>
+                <label class="field">所需星星<input id="rewardCostInput" type="number" min="1" max="10000" value="50" required></label>
+                <label class="field">可兑换次数<input id="rewardStockInput" type="number" min="0" max="10000" value="1" required></label>
+                <button class="primary" type="submit">上架家庭奖励</button>
+              </form>
+              <div class="reward-store" id="rewardStore"></div>
+              <div class="redemption-list" id="redemptionList"></div>
+              <div class="modal-actions"><button class="primary" id="closeRewardsButton" type="button">关闭</button></div>
+            </div>
           </div>
         </div>
         <div id="childLinkPanel" hidden>
@@ -2719,10 +2747,137 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       await Promise.all([loadTasks(), loadTaskChildren(), loadRewardBalance()]);
     }
 
+    async function openRewards() {
+      closeHelp();
+      $("rewardsModal").classList.add("show");
+      $("rewardItemForm").hidden = learningProfile.role !== "parent";
+      await Promise.all([loadRewardItems(), loadRewardChildren(), loadRedemptions(), loadRewardBalance()]);
+    }
+
+    async function loadRewardChildren() {
+      if (learningProfile.role !== "parent") return;
+      const { data } = await cloud.rpc("list_linked_children");
+      $("rewardChild").innerHTML = data?.length
+        ? data.map((child) => `<option value="${escapeHtml(child.id)}">${escapeHtml(child.display_name)}</option>`).join("")
+        : '<option value="">请先关联儿童账号</option>';
+    }
+
+    async function loadRewardItems() {
+      if (!activeUser) return;
+      const { data, error } = await cloud.from("reward_items")
+        .select("id,title,description,cost_points,stock,active,child_id,parent_id")
+        .order("created_at", { ascending: false });
+      if (error) {
+        $("rewardStore").innerHTML = `<div class="empty-state">读取失败：${escapeHtml(error.message)}</div>`;
+        return;
+      }
+      $("rewardStore").innerHTML = data.length ? data.map((item) => `
+        <article class="reward-item">
+          <h3>${escapeHtml(item.title)}</h3>
+          <p>${escapeHtml(item.description || "")}</p>
+          <div class="reward-item-footer">
+            <span>${item.cost_points} 星 · 剩余 ${item.stock}</span>
+            ${learningProfile.role === "child" && item.active && item.stock > 0
+              ? `<button class="primary" type="button" data-redeem-reward="${item.id}">兑换</button>`
+              : learningProfile.role === "parent"
+                ? `<button class="secondary" type="button" data-toggle-reward="${item.id}" data-active="${item.active}">${item.active ? "下架" : "上架"}</button>`
+                : ""}
+          </div>
+        </article>
+      `).join("") : '<div class="empty-state">还没有可兑换奖励。</div>';
+      document.querySelectorAll("[data-redeem-reward]").forEach((button) =>
+        button.addEventListener("click", () => redeemReward(button.dataset.redeemReward))
+      );
+      document.querySelectorAll("[data-toggle-reward]").forEach((button) =>
+        button.addEventListener("click", () => toggleReward(button.dataset.toggleReward, button.dataset.active !== "true"))
+      );
+    }
+
+    async function loadRedemptions() {
+      if (!activeUser) return;
+      const { data, error } = await cloud.from("reward_redemptions")
+        .select("id,cost_points,status,created_at,child_id,reward_items(title)")
+        .order("created_at", { ascending: false })
+        .limit(30);
+      if (error) return;
+      $("redemptionList").innerHTML = data.length ? data.map((redemption) => `
+        <div class="redemption-row">
+          <strong>${escapeHtml(redemption.reward_items?.title || "奖励")} · ${redemption.cost_points} 星</strong>
+          <small>${redemptionStatusLabel(redemption.status)} · ${new Date(redemption.created_at).toLocaleString("zh-CN")}</small>
+          ${learningProfile.role === "parent" && redemption.status === "pending" ? `
+            <div class="admin-actions">
+              <button class="primary" type="button" data-review-redemption="${redemption.id}" data-status="fulfilled">确认兑现</button>
+              <button class="secondary" type="button" data-review-redemption="${redemption.id}" data-status="rejected">拒绝并退星</button>
+            </div>` : ""}
+        </div>
+      `).join("") : '<div class="empty-state">暂无兑换记录。</div>';
+      document.querySelectorAll("[data-review-redemption]").forEach((button) =>
+        button.addEventListener("click", () => reviewRedemption(button.dataset.reviewRedemption, button.dataset.status))
+      );
+    }
+
+    function redemptionStatusLabel(status) {
+      return ({ pending: "等待家长确认", fulfilled: "已兑现", rejected: "已拒绝并退星", cancelled: "已取消" })[status] || status;
+    }
+
+    async function createRewardItem(event) {
+      event.preventDefault();
+      if (!$("rewardChild").value) {
+        window.alert("请先关联儿童账号。");
+        return;
+      }
+      const { error } = await cloud.rpc("create_reward_item", {
+        child_user_id: $("rewardChild").value,
+        item_title: $("rewardTitleInput").value.trim(),
+        item_description: $("rewardDescriptionInput").value.trim(),
+        point_cost: Number($("rewardCostInput").value),
+        item_stock: Number($("rewardStockInput").value)
+      });
+      if (error) {
+        window.alert(`上架失败：${error.message}`);
+        return;
+      }
+      $("rewardItemForm").reset();
+      $("rewardCostInput").value = 50;
+      $("rewardStockInput").value = 1;
+      await loadRewardItems();
+    }
+
+    async function redeemReward(itemId) {
+      const { error } = await cloud.rpc("redeem_reward_item", { item_id: itemId });
+      if (error) {
+        window.alert(`兑换失败：${error.message}`);
+        return;
+      }
+      await Promise.all([loadRewardItems(), loadRedemptions(), loadRewardBalance()]);
+    }
+
+    async function reviewRedemption(redemptionId, status) {
+      const { error } = await cloud.rpc("review_reward_redemption", {
+        redemption_id: redemptionId,
+        new_status: status
+      });
+      if (error) {
+        window.alert(`处理失败：${error.message}`);
+        return;
+      }
+      await Promise.all([loadRewardItems(), loadRedemptions(), loadRewardBalance()]);
+    }
+
+    async function toggleReward(itemId, active) {
+      const { error } = await cloud.rpc("toggle_reward_item", { item_id: itemId, new_active: active });
+      if (error) {
+        window.alert(`更新失败：${error.message}`);
+        return;
+      }
+      await loadRewardItems();
+    }
+
     async function loadRewardBalance() {
       if (!activeUser) return;
       const { data, error } = await cloud.from("profiles").select("reward_points").eq("id", activeUser.id).single();
       $("rewardBalance").textContent = error ? "星星奖励读取失败" : `星星奖励 ${data.reward_points || 0}`;
+      $("rewardStoreBalance").textContent = error ? "可用星星读取失败" : `可用星星 ${data.reward_points || 0}`;
     }
 
     async function loadTaskChildren() {
@@ -3686,6 +3841,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("closeAchievementButton").addEventListener("click", () => $("achievementModal").classList.remove("show"));
     $("linkParentButton").addEventListener("click", openParentLink);
     $("tasksButton").addEventListener("click", openTasks);
+    $("rewardsButton").addEventListener("click", openRewards);
+    $("rewardItemForm").addEventListener("submit", createRewardItem);
+    $("closeRewardsButton").addEventListener("click", () => $("rewardsModal").classList.remove("show"));
     $("taskForm").addEventListener("submit", createTask);
     $("closeTasksButton").addEventListener("click", () => $("tasksModal").classList.remove("show"));
     $("linkChildButton").addEventListener("click", openParentLink);
@@ -3738,6 +3896,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     });
     $("tasksModal").addEventListener("click", (event) => {
       if (event.target === $("tasksModal")) $("tasksModal").classList.remove("show");
+    });
+    $("rewardsModal").addEventListener("click", (event) => {
+      if (event.target === $("rewardsModal")) $("rewardsModal").classList.remove("show");
     });
     $("notificationModal").addEventListener("click", (event) => {
       if (event.target === $("notificationModal")) $("notificationModal").classList.remove("show");
@@ -3803,6 +3964,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("legalModal").classList.remove("show");
         $("linkModal").classList.remove("show");
         $("tasksModal").classList.remove("show");
+        $("rewardsModal").classList.remove("show");
         $("notificationModal").classList.remove("show");
         $("achievementModal").classList.remove("show");
       }
