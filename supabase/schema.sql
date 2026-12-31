@@ -1562,3 +1562,61 @@ end;
 $$;
 
 grant execute on function public.get_learning_analytics(integer, uuid) to authenticated;
+
+create or replace function public.get_review_plan(target_child_id uuid default null, max_items integer default 10)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  target_id uuid := coalesce(target_child_id, auth.uid());
+  profile_state jsonb;
+  result jsonb;
+  item_limit integer := greatest(1, least(coalesce(max_items, 10), 30));
+begin
+  if target_id <> auth.uid() and not exists (
+    select 1 from public.profiles
+    where id = target_id and role = 'child' and parent_id = auth.uid()
+  ) then
+    raise exception 'not allowed to read this learner';
+  end if;
+
+  select coalesce(state, '{}'::jsonb) into profile_state
+  from public.profiles
+  where id = target_id;
+
+  select jsonb_build_object(
+    'total_wrong', coalesce(jsonb_array_length(profile_state -> 'wrongWords'), 0),
+    'reviewed_today', (
+      select count(*)::integer
+      from jsonb_array_elements(coalesce(profile_state -> 'records', '[]'::jsonb)) entry
+      where coalesce((entry ->> 'review')::boolean, false)
+        and (entry ->> 'correct')::boolean
+        and to_timestamp((entry ->> 'time')::double precision / 1000) >= date_trunc('day', now())
+    ),
+    'items', (
+      select coalesce(jsonb_agg(item order by priority desc, priority_time asc), '[]'::jsonb)
+      from (
+        select item, priority, (item ->> 'addedAt')::bigint as priority_time
+        from jsonb_array_elements(coalesce(profile_state -> 'wrongWords', '[]'::jsonb)) item
+        cross join lateral (
+          select 1 + case
+            when exists (
+              select 1
+              from jsonb_array_elements(coalesce(profile_state -> 'records', '[]'::jsonb)) record
+              where record ->> 'word' = item ->> 'en'
+                and (record ->> 'correct')::boolean is false
+            ) then 1 else 0 end as priority
+        ) scores
+        limit item_limit
+      ) ranked
+    )
+  ) into result;
+
+  return result;
+end;
+$$;
+
+grant execute on function public.get_review_plan(uuid, integer) to authenticated;

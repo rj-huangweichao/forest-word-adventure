@@ -757,6 +757,9 @@
     .category-stat-bar { height: 10px; overflow: hidden; background: #e8ecdf; border-radius: 999px; }
     .category-stat-bar i { display: block; height: 100%; background: var(--leaf); border-radius: inherit; }
     .weak-category { color: #a64d3c; }
+    .review-plan { display: grid; gap: 8px; margin: 13px 0; padding: 14px; background: #fff8dc; border: 1px solid #dfc268; border-radius: 14px; }
+    .review-plan-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; background: #fff; border-radius: 9px; }
+    .review-plan-row small { color: var(--muted); }
     .checkout-note { padding: 12px 14px; color: #65531f; font-size: 12px; line-height: 1.6; background: #fff5cf; border-radius: 12px; }
     .purchase-action { width: 100%; margin-top: 13px; }
     .admin-only { display: none; }
@@ -1156,6 +1159,7 @@
         <div class="stat-card"><strong id="recordAccuracy">0%</strong><span>正确率</span></div>
         <div class="stat-card"><strong id="recordWrong">0</strong><span>待复习</span></div>
       </div>
+      <div class="review-plan" id="reviewPlan"></div>
       <div class="analytics-toolbar">
         <select id="analyticsDays" aria-label="统计范围"><option value="7">近 7 天</option><option value="30" selected>近 30 天</option><option value="90">近 90 天</option></select>
         <select id="analyticsChild" aria-label="学习者" hidden></select>
@@ -1785,6 +1789,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         meaning: word.cn,
         category: categories[state.category].title,
         correct,
+        review: state.reviewMode,
         time: Date.now()
       });
       learningProfile.records = learningProfile.records.slice(0, 300);
@@ -3207,6 +3212,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       closeHelp();
       await prepareAnalyticsChildren(parent);
       await loadLearningAnalytics();
+      await loadReviewPlan();
       let records = learningProfile.records.map((record) => ({ ...record, owner: learningProfile.name }));
       let wrongCount = learningProfile.wrongWords.length;
       let childCount = 0;
@@ -3272,6 +3278,34 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         return;
       }
       renderAnalytics(data);
+    }
+
+    async function loadReviewPlan() {
+      if (!activeUser) {
+        const wrong = learningProfile.wrongWords.slice(0, 10);
+        renderReviewPlan({ total_wrong: learningProfile.wrongWords.length, reviewed_today: 0, items: wrong });
+        return;
+      }
+      const childId = $("analyticsChild").value || null;
+      const { data, error } = await cloud.rpc("get_review_plan", {
+        target_child_id: childId,
+        max_items: 10
+      });
+      if (!error) renderReviewPlan(data);
+    }
+
+    function renderReviewPlan(plan) {
+      const items = Array.isArray(plan?.items) ? plan.items : [];
+      $("reviewPlan").innerHTML = `
+        <div class="profile-row">
+          <span><strong>今日复习清单</strong><small>待复习 ${plan?.total_wrong || 0} 个 · 今日已完成 ${plan?.reviewed_today || 0} 个</small></span>
+          ${items.length && !$("analyticsChild").value ? '<button class="primary" type="button" id="startPlanReview">开始复习</button>' : ""}
+        </div>
+        ${items.slice(0, 5).map((item) => `
+          <div class="review-plan-row"><strong>${escapeHtml(item.en)}</strong><small>${escapeHtml(item.cn)}</small></div>
+        `).join("") || '<div class="empty-state">太棒了，当前没有待复习单词。</div>'}
+      `;
+      document.getElementById("startPlanReview")?.addEventListener("click", startWrongReview);
     }
 
     function renderLocalAnalytics() {
@@ -3375,7 +3409,10 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("reviewButton").addEventListener("click", startWrongReview);
     $("recordsButton").addEventListener("click", () => openRecords());
     $("analyticsDays").addEventListener("change", loadLearningAnalytics);
-    $("analyticsChild").addEventListener("change", loadLearningAnalytics);
+    $("analyticsChild").addEventListener("change", () => {
+      loadLearningAnalytics();
+      loadReviewPlan();
+    });
     $("parentButton").addEventListener("click", () => openRecords(true));
     $("adminButton").addEventListener("click", openAdminOrders);
     $("adminStatusFilter").addEventListener("change", loadAdminOrders);
