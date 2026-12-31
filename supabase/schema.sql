@@ -2657,3 +2657,136 @@ end;
 $$;
 
 grant execute on function public.admin_list_backup_jobs() to authenticated;
+
+create table if not exists public.app_config (
+  key text primary key,
+  value jsonb not null,
+  description text not null default '',
+  updated_by uuid references auth.users(id),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.app_config enable row level security;
+
+insert into public.app_config(key, value, description)
+values
+  ('maintenance', jsonb_build_object('enabled', false, 'message', '系统正在维护，请稍后再试。'), '全站维护提示'),
+  ('feature_flags', jsonb_build_object(
+    'purchases', true,
+    'family_tasks', true,
+    'reward_store', true,
+    'calendar', true,
+    'analytics', true
+  ), '功能开关'),
+  ('release', jsonb_build_object(
+    'version', '1.0.0',
+    'title', '欢迎使用森林英语探险记',
+    'body', '账号、学习统计、家庭任务、奖励商城和学习报告已上线。'
+  ), '当前发布说明')
+on conflict (key) do nothing;
+
+create or replace function public.get_app_config()
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce(jsonb_object_agg(key, value), '{}'::jsonb)
+  from public.app_config
+  where key in ('maintenance', 'feature_flags', 'release');
+$$;
+
+grant execute on function public.get_app_config() to anon, authenticated;
+
+create or replace function public.admin_list_app_config()
+returns setof public.app_config
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+  return query select * from public.app_config order by key;
+end;
+$$;
+
+grant execute on function public.admin_list_app_config() to authenticated;
+
+create or replace function public.admin_update_app_config(config_key text, config_value jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+  if config_key not in ('maintenance', 'feature_flags', 'release') then
+    raise exception 'invalid config key';
+  end if;
+  update public.app_config
+  set value = config_value,
+      updated_by = auth.uid(),
+      updated_at = now()
+  where key = config_key;
+end;
+$$;
+
+grant execute on function public.admin_update_app_config(text, jsonb) to authenticated;
+
+create table if not exists public.release_announcements (
+  id uuid primary key default gen_random_uuid(),
+  version text not null,
+  title text not null,
+  body text not null,
+  published_at timestamptz not null default now(),
+  published_by uuid not null references auth.users(id)
+);
+
+alter table public.release_announcements enable row level security;
+
+create or replace function public.publish_release(
+  version_text text,
+  release_title text,
+  release_body text,
+  broadcast boolean default true
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  release_id uuid;
+begin
+  if not public.is_app_admin() then
+    raise exception 'admin access required';
+  end if;
+  insert into public.release_announcements(version, title, body, published_by)
+  values (version_text, release_title, release_body, auth.uid())
+  returning id into release_id;
+
+  update public.app_config
+  set value = jsonb_build_object(
+        'version', version_text,
+        'title', release_title,
+        'body', release_body
+      ),
+      updated_by = auth.uid(),
+      updated_at = now()
+  where key = 'release';
+
+  if broadcast then
+    insert into public.notifications(user_id, type, title, body, link)
+    select id, 'release', release_title, release_body, 'release'
+    from auth.users;
+  end if;
+end;
+$$;
+
+grant execute on function public.publish_release(text, text, text, boolean) to authenticated;

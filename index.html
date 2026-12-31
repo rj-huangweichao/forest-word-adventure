@@ -804,6 +804,9 @@
     .monitor-row.error { color: #9e4939; background: #fff4ef; }
     .system-banner { display: none; padding: 11px 15px; color: #8a4c24; background: #fff2ce; border-bottom: 1px solid #e2c26b; text-align: center; font-size: 12px; }
     .system-banner.show { display: block; }
+    .release-banner { display: none; margin: 12px auto 0; width: min(1180px, calc(100% - 40px)); padding: 11px 14px; color: #245b37; background: #edf6df; border: 1px solid #a9c28b; border-radius: 11px; font-size: 12px; }
+    .release-banner.show { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .release-banner button { color: inherit; font-weight: 900; background: none; border: 0; cursor: pointer; }
     .health-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin-top: 12px; }
     .health-card { padding: 12px; text-align: center; background: #f3f8e9; border: 1px solid #cbd8b8; border-radius: 11px; }
     .health-card strong { display: block; color: var(--forest-dark); }
@@ -817,6 +820,10 @@
     .backup-card strong { display: block; color: var(--forest-dark); }
     .backup-job-list { display: grid; gap: 7px; margin-top: 12px; }
     .backup-job { padding: 10px; background: #fff; border: 1px solid #dbe3d1; border-radius: 10px; font-size: 11px; }
+    .config-form { display: grid; gap: 10px; margin-top: 14px; }
+    .config-form textarea { min-height: 92px; resize: vertical; padding: 10px; font: inherit; border: 1px solid #cbd8bc; border-radius: 9px; }
+    .flag-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .flag-grid label { display: flex; align-items: center; gap: 8px; padding: 9px; background: #f6f9ef; border-radius: 9px; font-size: 12px; }
     .reward-balance { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; color: #755515; font-size: 12px; font-weight: 900; background: #fff2b8; border-radius: 999px; }
     .difficulty-control { display: flex; align-items: center; gap: 8px; margin: 13px 0; padding: 11px 13px; background: #f2f7e8; border: 1px solid #c8d7b7; border-radius: 12px; }
     .difficulty-control strong { margin-right: auto; font-size: 12px; }
@@ -951,6 +958,7 @@
 </head>
 <body>
   <div class="system-banner" id="systemBanner">云端服务暂时不可用，游客功能仍可继续体验；请稍后重试同步。</div>
+  <div class="release-banner" id="releaseBanner"><span id="releaseBannerText"></span><button id="dismissReleaseButton" type="button">知道了</button></div>
   <svg class="svg-library" aria-hidden="true">
     <symbol id="i-leaf" viewBox="0 0 64 64"><path d="M13 48C7 24 27 8 53 10c1 27-14 47-40 38Z" fill="currentColor"/><path d="M15 51 47 18M29 38l-2-12m2 12 12 2" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/></symbol>
     <symbol id="i-star" viewBox="0 0 64 64"><path d="m32 5 8 17 19 3-14 13 4 19-17-9-17 9 4-19L5 25l19-3Z" fill="currentColor" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/></symbol>
@@ -1306,6 +1314,25 @@
         <div class="backup-grid" id="backupGrid"></div>
         <div class="backup-job-list" id="backupJobList"></div>
       </div>
+      <div id="configPanel">
+        <h3>功能开关与发布</h3>
+        <div class="config-form">
+          <label class="field">维护模式 <input id="maintenanceEnabled" type="checkbox"></label>
+          <label class="field">维护提示<input id="maintenanceMessage" maxlength="200"></label>
+          <div class="flag-grid">
+            <label><input id="flagPurchases" type="checkbox">购买与会员</label>
+            <label><input id="flagTasks" type="checkbox">家庭任务</label>
+            <label><input id="flagRewards" type="checkbox">奖励商城</label>
+            <label><input id="flagCalendar" type="checkbox">家庭日历</label>
+            <label><input id="flagAnalytics" type="checkbox">学习分析</label>
+          </div>
+          <button class="secondary" id="saveConfigButton" type="button">保存开关</button>
+          <label class="field">版本号<input id="releaseVersion" maxlength="40" placeholder="1.1.0"></label>
+          <label class="field">发布标题<input id="releaseTitleInput" maxlength="100"></label>
+          <label class="field">发布说明<textarea id="releaseBodyInput" maxlength="1000"></textarea></label>
+          <button class="primary" id="publishReleaseButton" type="button">发布并通知用户</button>
+        </div>
+      </div>
       <div class="modal-actions"><button class="primary" id="closeAdminButton" type="button">关闭</button></div>
     </div>
   </div>
@@ -1577,6 +1604,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     let currentMembership = null;
     let selectedPlanId = "";
     let isAdmin = false;
+    let appConfig = {};
     const analyticsSessionId = sessionStorage.getItem("forest-session-id") ||
       `${Date.now().toString(36)}-${crypto.randomUUID()}`;
     sessionStorage.setItem("forest-session-id", analyticsSessionId);
@@ -1642,6 +1670,40 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("systemBanner").classList.add("show");
         return null;
       }
+    }
+
+    async function loadAppConfig() {
+      const { data, error } = await cloud.rpc("get_app_config");
+      if (error) return;
+      appConfig = data || {};
+      applyFeatureFlags();
+      showReleaseBanner();
+    }
+
+    function applyFeatureFlags() {
+      const maintenance = appConfig.maintenance || {};
+      const flags = appConfig.feature_flags || {};
+      if (maintenance.enabled) {
+        $("systemBanner").textContent = maintenance.message || "系统正在维护，请稍后再试。";
+        $("systemBanner").classList.add("show");
+      }
+      $("buyButton").hidden = flags.purchases === false;
+      $("profileBuyButton").hidden = flags.purchases === false;
+      $("tasksButton").hidden = flags.family_tasks === false;
+      $("rewardsButton").hidden = flags.reward_store === false;
+      $("calendarButton").hidden = flags.calendar === false;
+      $("reportButton").hidden = flags.analytics === false;
+    }
+
+    function showReleaseBanner() {
+      const release = appConfig.release || {};
+      if (!release.version || localStorage.getItem("forest-seen-release") === release.version) return;
+      $("releaseBannerText").textContent = `${release.title || "版本更新"} · v${release.version}：${release.body || ""}`;
+      $("releaseBanner").classList.add("show");
+      $("dismissReleaseButton").onclick = () => {
+        localStorage.setItem("forest-seen-release", release.version);
+        $("releaseBanner").classList.remove("show");
+      };
     }
 
     window.addEventListener("error", (event) => {
@@ -3831,7 +3893,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("adminNote").textContent = "当前账号没有管理员权限。";
       }
       $("adminModal").classList.add("show");
-      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds(), loadAdminMonitoring(), loadAdminHealth(), loadBackupJobs()]);
+      await Promise.all([loadAdminDashboard(), loadAdminOrders(), loadAdminRefunds(), loadAdminMonitoring(), loadAdminHealth(), loadBackupJobs(), loadAdminConfig()]);
     }
 
     function closeAdminOrders() {
@@ -4041,6 +4103,74 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           <br>${new Date(job.created_at).toLocaleString("zh-CN")} · ${escapeHtml(job.notes || "无备注")}
         </div>
       `).join("") : '<div class="empty-state">暂无备份或恢复演练记录。</div>';
+    }
+
+    async function loadAdminConfig() {
+      if (!isAdmin) return;
+      const { data, error } = await cloud.rpc("admin_list_app_config");
+      if (error) return;
+      const config = Object.fromEntries(data.map((item) => [item.key, item.value]));
+      const maintenance = config.maintenance || {};
+      const flags = config.feature_flags || {};
+      const release = config.release || {};
+      $("maintenanceEnabled").checked = Boolean(maintenance.enabled);
+      $("maintenanceMessage").value = maintenance.message || "";
+      $("flagPurchases").checked = flags.purchases !== false;
+      $("flagTasks").checked = flags.family_tasks !== false;
+      $("flagRewards").checked = flags.reward_store !== false;
+      $("flagCalendar").checked = flags.calendar !== false;
+      $("flagAnalytics").checked = flags.analytics !== false;
+      $("releaseVersion").value = release.version || "";
+      $("releaseTitleInput").value = release.title || "";
+      $("releaseBodyInput").value = release.body || "";
+    }
+
+    async function saveAppConfig() {
+      const maintenance = await cloud.rpc("admin_update_app_config", {
+        config_key: "maintenance",
+        config_value: {
+          enabled: $("maintenanceEnabled").checked,
+          message: $("maintenanceMessage").value.trim() || "系统正在维护，请稍后再试。"
+        }
+      });
+      const flags = await cloud.rpc("admin_update_app_config", {
+        config_key: "feature_flags",
+        config_value: {
+          purchases: $("flagPurchases").checked,
+          family_tasks: $("flagTasks").checked,
+          reward_store: $("flagRewards").checked,
+          calendar: $("flagCalendar").checked,
+          analytics: $("flagAnalytics").checked
+        }
+      });
+      if (maintenance.error || flags.error) {
+        window.alert(`保存失败：${maintenance.error?.message || flags.error?.message}`);
+        return;
+      }
+      await loadAppConfig();
+      window.alert("功能开关已生效。");
+    }
+
+    async function publishRelease() {
+      const version = $("releaseVersion").value.trim();
+      const title = $("releaseTitleInput").value.trim();
+      const body = $("releaseBodyInput").value.trim();
+      if (!version || !title || !body) {
+        window.alert("版本号、标题和说明均不能为空。");
+        return;
+      }
+      const { error } = await cloud.rpc("publish_release", {
+        version_text: version,
+        release_title: title,
+        release_body: body,
+        broadcast: true
+      });
+      if (error) {
+        window.alert(`发布失败：${error.message}`);
+        return;
+      }
+      await loadAppConfig();
+      window.alert("发布说明已更新，并已向用户发送通知。");
     }
 
     async function createBackupManifest() {
@@ -4374,6 +4504,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("addIncidentButton").addEventListener("click", addIncident);
     $("backupManifestButton").addEventListener("click", createBackupManifest);
     $("restoreDrillButton").addEventListener("click", runRestoreDrill);
+    $("saveConfigButton").addEventListener("click", saveAppConfig);
+    $("publishReleaseButton").addEventListener("click", publishRelease);
     $("restButton").addEventListener("click", openRestSettings);
     $("accountButton").addEventListener("click", openAccount);
     $("buyButton").addEventListener("click", openPurchase);
@@ -4543,6 +4675,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       if (!document.hidden && activeUser) loadMembership();
     });
     trackEvent("page_view", { release: "web" });
+    loadAppConfig();
     checkSystemHealth();
     setInterval(checkSystemHealth, 120000);
     initializeCloudSession();
