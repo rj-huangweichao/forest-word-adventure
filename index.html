@@ -760,6 +760,12 @@
     .review-plan { display: grid; gap: 8px; margin: 13px 0; padding: 14px; background: #fff8dc; border: 1px solid #dfc268; border-radius: 14px; }
     .review-plan-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; background: #fff; border-radius: 9px; }
     .review-plan-row small { color: var(--muted); }
+    .difficulty-control { display: flex; align-items: center; gap: 8px; margin: 13px 0; padding: 11px 13px; background: #f2f7e8; border: 1px solid #c8d7b7; border-radius: 12px; }
+    .difficulty-control strong { margin-right: auto; font-size: 12px; }
+    .difficulty-control select { min-height: 34px; padding: 0 9px; border: 1px solid #b9c8a7; border-radius: 8px; }
+    .difficulty-note { color: var(--muted); font-size: 11px; }
+    .writing-input { width: min(480px, 100%); min-height: 55px; padding: 0 15px; color: var(--ink); font-size: 20px; font-weight: 900; text-align: center; background: #fff; border: 2px solid #d7dfcc; border-radius: 14px; }
+    .writing-wrap { display: grid; justify-items: center; gap: 10px; margin-bottom: 14px; }
     .checkout-note { padding: 12px 14px; color: #65531f; font-size: 12px; line-height: 1.6; background: #fff5cf; border-radius: 12px; }
     .purchase-action { width: 100%; margin-top: 13px; }
     .admin-only { display: none; }
@@ -1065,6 +1071,10 @@
                 <button class="speak-button" id="speakButton" type="button" aria-label="播放英文发音"><svg aria-hidden="true"><use href="#i-volume"></use></svg></button>
                 <span class="speak-word" id="speakWord"></span>
               </div>
+              <div class="writing-wrap" id="writingWrap" hidden>
+                <input class="writing-input" id="writingInput" autocomplete="off" autocapitalize="none" placeholder="听音后输入英文单词">
+                <button class="primary" id="writingSubmit" type="button">检查拼写</button>
+              </div>
               <div class="answers" id="answers"></div>
               <div class="feedback" id="feedback"></div>
               <div class="quiz-actions">
@@ -1146,6 +1156,8 @@
           <button id="exportDataButton" type="button">导出我的数据</button>
           <button class="danger-button" id="deleteDataButton" type="button">申请删除账户数据</button>
         </div>
+        <div class="difficulty-control"><strong>学习难度</strong><select id="myDifficulty"><option value="beginner">新手</option><option value="standard">标准</option><option value="advanced">进阶</option></select></div>
+        <div class="difficulty-note" id="difficultyNote"></div>
       </div>
       <div class="modal-actions"><button class="secondary" id="closeAccountButton" type="button">关闭</button></div>
     </div>
@@ -1423,6 +1435,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       completed: [...learningProfile.completed],
       reviewMode: false,
       reviewQueue: [],
+      difficulty: loadJson("forest-word-difficulty", "standard"),
       sessionStarted: Date.now(),
       restShown: false,
       authMode: "login"
@@ -1435,6 +1448,70 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       } catch {
         return fallback;
       }
+    }
+
+    function submitWritingAnswer() {
+      if (state.solved) return;
+      const word = categories[state.category].words[state.question];
+      const value = $("writingInput").value.trim().toLowerCase();
+      if (!value) {
+        showFeedback("bad", "先输入听到的英文单词。");
+        return;
+      }
+      if (value === word.en.toLowerCase()) {
+        state.solved = true;
+        $("writingInput").style.borderColor = "#76b95f";
+        completeCorrectAnswer(word);
+      } else {
+        state.lives--;
+        recordAttempt(word, false);
+        addWrongWord(word);
+        renderHearts();
+        showFeedback("bad", state.lives ? "拼写还差一点，再听一次试试。" : `正确拼写是 ${word.en}。`);
+        playTone([220, 190]);
+        if (!state.lives) {
+          state.solved = true;
+          $("writingInput").value = word.en;
+          $("nextButton").hidden = false;
+        }
+      }
+    }
+
+    function addWrongWord(word) {
+      const key = `${categories[state.category].id}:${state.question}`;
+      if (!learningProfile.wrongWords.some((item) => item.key === key)) {
+        learningProfile.wrongWords.unshift({
+          key,
+          categoryId: categories[state.category].id,
+          wordIndex: state.question,
+          en: word.en,
+          cn: word.cn,
+          addedAt: Date.now()
+        });
+        learningProfile.wrongWords = learningProfile.wrongWords.slice(0, 100);
+        saveLearningProfile();
+      }
+    }
+
+    function completeCorrectAnswer(word) {
+      setQuizStep(2);
+      showFeedback("good", `答对啦！${word.en} 的意思是“${word.cn}”。`);
+      const key = `${categories[state.category].id}:${state.question}`;
+      recordAttempt(word, true);
+      if (!state.completed.includes(key)) {
+        state.completed.push(key);
+        saveProgress();
+        $("starCount").textContent = completedWords();
+        celebrate();
+      }
+      learningProfile.wrongWords = learningProfile.wrongWords.filter((item) => item.key !== key);
+      saveLearningProfile();
+      if (state.reviewMode) {
+        state.reviewQueue = state.reviewQueue.filter((item) => item.key !== key);
+      }
+      $("nextButton").hidden = false;
+      $("nextButton").focus();
+      playTone([523, 659, 784]);
     }
 
     function normalizeLibrary(value) {
@@ -1548,7 +1625,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       state.category = index;
       state.question = wordIndex ?? nextUnfinished(index);
       state.reviewMode = review;
-      state.lives = 3;
+      state.lives = state.difficulty === "beginner" ? 4 : 3;
       $("homeScreen").classList.add("hidden");
       $("gameScreen").classList.add("active");
       $("completePanel").classList.remove("show");
@@ -1581,7 +1658,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
 
     function renderQuestion() {
       state.solved = false;
-      state.lives = 3;
+      state.lives = state.difficulty === "beginner" ? 4 : 3;
       const category = categories[state.category];
       const word = category.words[state.question];
       $("routeTitle").textContent = category.title;
@@ -1607,6 +1684,11 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       setQuizStep(0);
       renderHearts();
       renderRoute();
+      const advancedWriting = state.difficulty === "advanced" && state.question % 2 === 1;
+      $("writingWrap").hidden = !advancedWriting;
+      $("writingInput").value = "";
+      $("answers").hidden = advancedWriting;
+      $("hintButton").hidden = state.difficulty === "advanced";
       const choices = shuffle([word, ...shuffle(allWords().filter((item) => item.cn !== word.cn)).slice(0, 3)]);
       $("answers").innerHTML = choices.map((choice, index) =>
         `<button class="answer-button" type="button" data-key="${String.fromCharCode(65 + index)}" data-cn="${escapeHtml(choice.cn)}">${escapeHtml(choice.cn)}</button>`
@@ -1631,7 +1713,8 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     }
 
     function renderHearts() {
-      $("hearts").innerHTML = [0, 1, 2].map((index) =>
+      const heartCount = state.difficulty === "beginner" ? 4 : 3;
+      $("hearts").innerHTML = Array.from({ length: heartCount }, (_, index) => index).map((index) =>
         `<svg class="${index >= state.lives ? "lost" : ""}" aria-hidden="true"><use href="#i-heart"></use></svg>`
       ).join("");
     }
@@ -1790,6 +1873,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         category: categories[state.category].title,
         correct,
         review: state.reviewMode,
+        difficulty: state.difficulty,
         time: Date.now()
       });
       learningProfile.records = learningProfile.records.slice(0, 300);
@@ -2224,6 +2308,24 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       showHome();
     }
 
+    async function setMyDifficulty() {
+      const difficulty = $("myDifficulty").value;
+      state.difficulty = difficulty;
+      localStorage.setItem("forest-word-difficulty", JSON.stringify(difficulty));
+      if (activeUser) {
+        const { error } = await cloud.rpc("set_my_difficulty", { new_difficulty: difficulty });
+        if (error) {
+          $("difficultyNote").textContent = `保存失败：${error.message}`;
+          return;
+        }
+      }
+      $("difficultyNote").textContent = difficulty === "beginner"
+        ? "新手：4 次机会，保留提示。"
+        : difficulty === "advanced"
+          ? "进阶：隐藏提示，部分题目改为听音拼写。"
+          : "标准：3 次机会，中文选项答题。";
+    }
+
     function openHelp() {
       $("helpModal").classList.add("show");
       $("closeHelpButton").focus();
@@ -2246,6 +2348,12 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         $("profileName").textContent = learningProfile.name;
         $("profileRole").textContent = learningProfile.role === "parent" ? "家长模式 · 可管理资料和学习设置" : "儿童模式 · 专注闯关与复习";
         updateMembershipStatus();
+        $("myDifficulty").value = state.difficulty;
+        $("difficultyNote").textContent = state.difficulty === "beginner"
+          ? "新手：4 次机会，保留提示。"
+          : state.difficulty === "advanced"
+            ? "进阶：隐藏提示，部分题目改为听音拼写。"
+            : "标准：3 次机会，中文选项答题。";
       }
     }
 
@@ -2326,7 +2434,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       const metadata = user.user_metadata || {};
       learningProfile = emptyLearningProfile(metadata.display_name || user.email?.split("@")[0] || "学习者", metadata.account_role || "child");
       learningProfile.completed = [];
-      const { data: profile, error } = await cloud.from("profiles").select("username,role,state").eq("id", user.id).maybeSingle();
+      const { data: profile, error } = await cloud.from("profiles").select("username,role,state,difficulty").eq("id", user.id).maybeSingle();
       if (error && error.code !== "PGRST116") throw new Error(`读取云端资料失败：${error.message}`);
       if (profile) {
         learningProfile = {
@@ -2335,6 +2443,7 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           name: profile.state?.name || learningProfile.name,
           role: profile.role || learningProfile.role
         };
+        state.difficulty = profile.difficulty || "standard";
         if (Array.isArray(learningProfile.library) && learningProfile.library.length) {
           libraryCategories = normalizeLibrary(learningProfile.library) || libraryCategories;
           categories = applySelection(libraryCategories, learningProfile.selection);
@@ -2598,6 +2707,12 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
           <small>已完成 ${child.completed_count} · 待复习 ${child.wrong_count} · 记录 ${child.record_count}<br>
             每日目标 <input class="goal-input" type="number" min="1" max="100" value="${child.daily_goal || 10}" data-goal-input="${child.id}">
             <button class="goal-save" type="button" data-goal-save="${child.id}">保存</button>
+            难度 <select class="goal-input" data-difficulty-input="${child.id}">
+              <option value="beginner" ${child.difficulty === "beginner" ? "selected" : ""}>新手</option>
+              <option value="standard" ${!child.difficulty || child.difficulty === "standard" ? "selected" : ""}>标准</option>
+              <option value="advanced" ${child.difficulty === "advanced" ? "selected" : ""}>进阶</option>
+            </select>
+            <button class="goal-save" type="button" data-difficulty-save="${child.id}">设置</button>
           </small>
           <button class="secondary" type="button" data-unlink-child="${child.id}">解绑</button>
         </div>
@@ -2607,6 +2722,9 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
       );
       document.querySelectorAll("[data-goal-save]").forEach((button) =>
         button.addEventListener("click", () => saveChildGoal(button.dataset.goalSave))
+      );
+      document.querySelectorAll("[data-difficulty-save]").forEach((button) =>
+        button.addEventListener("click", () => saveChildDifficulty(button.dataset.difficultySave))
       );
     }
 
@@ -2626,6 +2744,19 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
         return;
       }
       window.alert("每日目标已更新。");
+    }
+
+    async function saveChildDifficulty(childId) {
+      const select = document.querySelector(`[data-difficulty-input="${childId}"]`);
+      const { error } = await cloud.rpc("set_child_difficulty", {
+        child_user_id: childId,
+        new_difficulty: select.value
+      });
+      if (error) {
+        window.alert(`设置失败：${error.message}`);
+        return;
+      }
+      window.alert("学习难度已更新。");
     }
 
     async function unlinkChild(childId) {
@@ -3502,6 +3633,11 @@ Resources:`;for(let t of c){if(!t||typeof t!=`string`)throw Error(`@supabase/aut
     $("completeHomeButton").addEventListener("click", showHome);
     $("speakButton").addEventListener("click", speak);
     $("hintButton").addEventListener("click", showHint);
+    $("writingSubmit").addEventListener("click", submitWritingAnswer);
+    $("writingInput").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") submitWritingAnswer();
+    });
+    $("myDifficulty").addEventListener("change", setMyDifficulty);
     $("nextButton").addEventListener("click", nextQuestion);
     $("nextIslandButton").addEventListener("click", () => {
       if (categories.every((category, index) => progressFor(index).length === category.words.length)) {

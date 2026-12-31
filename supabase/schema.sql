@@ -1198,6 +1198,7 @@ returns table (
   wrong_count integer,
   record_count integer,
   daily_goal integer,
+  difficulty text,
   updated_at timestamptz
 )
 language plpgsql
@@ -1222,6 +1223,7 @@ begin
     coalesce(jsonb_array_length(child.state -> 'wrongWords'), 0),
     coalesce(jsonb_array_length(child.state -> 'records'), 0),
     child.daily_goal,
+    child.difficulty,
     child.updated_at
   from public.profiles child
   where child.parent_id = auth.uid() and child.role = 'child'
@@ -1620,3 +1622,49 @@ end;
 $$;
 
 grant execute on function public.get_review_plan(uuid, integer) to authenticated;
+
+alter table public.profiles
+  add column if not exists difficulty text not null default 'standard'
+  check (difficulty in ('beginner', 'standard', 'advanced'));
+
+create or replace function public.set_child_difficulty(child_user_id uuid, new_difficulty text)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if new_difficulty not in ('beginner', 'standard', 'advanced') then
+    raise exception 'invalid difficulty';
+  end if;
+  if not exists (
+    select 1 from public.profiles
+    where id = child_user_id and role = 'child' and parent_id = auth.uid()
+  ) then
+    raise exception 'linked child not found';
+  end if;
+  update public.profiles
+  set difficulty = new_difficulty, updated_at = now()
+  where id = child_user_id;
+end;
+$$;
+
+grant execute on function public.set_child_difficulty(uuid, text) to authenticated;
+
+create or replace function public.set_my_difficulty(new_difficulty text)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+begin
+  if new_difficulty not in ('beginner', 'standard', 'advanced') then
+    raise exception 'invalid difficulty';
+  end if;
+  update public.profiles
+  set difficulty = new_difficulty, updated_at = now()
+  where id = auth.uid();
+end;
+$$;
+
+grant execute on function public.set_my_difficulty(text) to authenticated;
